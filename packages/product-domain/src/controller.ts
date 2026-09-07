@@ -69,17 +69,17 @@ export function planFromRequest(
   }
 
   const parsed = parseRoleClauses(input.request);
-  if (parsed === undefined) {
+  if (parsed === undefined && input.request !== undefined && input.request.trim().length > 0) {
     return Result.fail({ kind: "malformed-request", reason: "role clauses could not be parsed" });
   }
 
-  const implementers = input.implementers ?? parsed.implementers;
+  const implementers = input.implementers ?? parsed?.implementers;
   if (!implementers || implementers.length === 0) {
     return Result.fail({ kind: "no-implementers" });
   }
 
-  const planner = input.planner ?? parsed.planner;
-  const reviewer = input.reviewer ?? parsed.reviewer;
+  const planner = input.planner ?? parsed?.planner;
+  const reviewer = input.reviewer ?? parsed?.reviewer;
 
   const steps: Array<PlanStep> = [];
   if (planner) {
