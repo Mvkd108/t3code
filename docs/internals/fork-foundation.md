@@ -132,3 +132,52 @@ email: "madhavkrishnajps01@gmail.com" }`, version `2.1.263`, with a dynamic
 
 No live user database was touched: the probe ran only against the isolated
 temp `--home-dir`.
+
+### Migration verification (2026-09-07, after product integration)
+
+New product package `packages/product-domain` (`@review-workspace-next/
+product-domain`):
+
+- 55 tests across model resolution, plan lifecycle, plan validation,
+  controller, diff fingerprints, trusted checks, worktree leases, human
+  acceptance, and one complete fake-provider acceptance scenario — all pass
+  (`vp run --filter @review-workspace-next/product-domain test`).
+- Typecheck and lint clean.
+
+First vertical slice (`apps/server/integration/verticalSlice.integration.test.ts`)
+runs the full product loop against T3's real orchestration engine, SQLite
+event store, checkpointing, and Git, with a scripted in-process provider:
+
+- request → structured plan → exact model resolution (`terra` → `codex`
+  `gpt-5-codex`) → approval required before dispatch → one-writer worktree
+  lease (second writer and reader refused) → real engine turn with the pinned
+  `ModelSelection` → completion via runtime receipts → Git-authoritative
+  verification with a stable diff fingerprint → trusted check bound to the
+  fingerprint (passed, and stale when the diff changes) → review findings →
+  human acceptance recorded separately → lease release.
+- Result: unit/protocol-simulation (local integration). Passes in isolation
+  and inside the full server suite.
+
+Real Codex evidence:
+
+- The codex CLI v0.153.4 is authenticated and functional: a real
+  `codex exec --model gpt-5.4-mini "Reply with exactly: ok"` completed with
+  reply `ok` (9,306 tokens, session `01a07d21-5787-7cf3-a932-e36387042a80`).
+- A real Codex session through T3's orchestration is still blocked by the
+  `codex app-server` config parser: `~/.codex/config.toml:8:16: unknown
+variant 'default', expected 'fast' or 'flex'` (reproduced by T3's own
+  provider probe). This is an environment condition; fixing it would mean
+  editing the operator's config, which is forbidden. Recorded as an
+  environment failure, not a code failure.
+
+Repeated verification results (full suites re-run after integration):
+
+- `vp run -r test` (13 tasks): the product-domain package passes; the only
+  failures are the known Windows environment items (mobile CRLF x2) plus
+  scripts/web/desktop parallel-contention flakes that pass individually.
+- `vp run --filter t3 test`: 294 files — 18 failures, all the documented
+  Windows environment failures (ProviderRegistry 12, providerMaintenance 6);
+  the vertical slice passes inside the full suite.
+- `vp run -r --concurrency-limit 2 typecheck`: PASS.
+- `vp lint`: PASS (warnings only).
+- Web build and desktop build: PASS.
