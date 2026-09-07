@@ -19,6 +19,10 @@
       "types": "./src/resolution.ts",
       "import": "./src/resolution.ts"
     },
+    "./controller": {
+      "types": "./src/controller.ts",
+      "import": "./src/controller.ts"
+    },
     "./executionTarget": {
       "types": "./src/executionTarget.ts",
       "import": "./src/executionTarget.ts"

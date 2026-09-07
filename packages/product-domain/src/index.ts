@@ -1,6 +1,7 @@
 export * from "./agentProfile.ts";
 export * from "./modelSelection.ts";
 export * from "./resolution.ts";
+export * from "./controller.ts";
 export * from "./executionTarget.ts";
 export * from "./structuredPlan.ts";
 export * from "./planLifecycle.ts";
