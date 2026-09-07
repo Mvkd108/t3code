@@ -4,6 +4,14 @@ Date: 2026-09-07
 
 Status: **PARTIAL**
 
+Continuation verified September 8: the product-domain remains a library used
+by tests, not a feature reachable in the running app. Trusted-check execution
+now spawns an actual process and binds its result to the approved definition
+hash and diff; the engine integration test no longer assigns its passing check
+result manually. Durable host approval/storage, UI integration, bounded check
+logs, process-tree cancellation, and real-provider end-to-end proof remain.
+The September 7 tables below describe the original migration checkpoint.
+
 The checkpoint is not self-cleared. This report is submitted for independent
 review by a different frontier model. Exact base and ending commits:
 

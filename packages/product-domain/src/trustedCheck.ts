@@ -32,6 +32,8 @@ export interface TrustedCheckConfig {
 
 export interface TrustedCheckResult {
   readonly checkId: string;
+  /** Approved definition used for execution. Legacy results without it are stale. */
+  readonly definitionHash: string;
   readonly command: ReadonlyArray<string>;
   readonly directory: string;
   readonly timeoutMs: number;
@@ -55,8 +57,12 @@ export function computeDefinitionHash(config: Omit<TrustedCheckConfig, "definiti
   return NodeCrypto.createHash("sha256").update(canonical).digest("hex");
 }
 
-export function isCurrentResult(result: TrustedCheckResult, currentFingerprint: string): boolean {
-  return result.status === "passed" && result.boundFingerprint === currentFingerprint;
+export function isCurrentResult(
+  config: TrustedCheckConfig,
+  result: TrustedCheckResult,
+  currentFingerprint: string,
+): boolean {
+  return statusOf(config, result, currentFingerprint) === "passed";
 }
 
 export function statusOf(
@@ -64,7 +70,13 @@ export function statusOf(
   result: TrustedCheckResult | undefined,
   currentFingerprint: string,
 ): CheckStatus {
-  if (!result) return "missing";
-  if (result.boundFingerprint !== currentFingerprint) return "stale";
+  if (!result || result.checkId !== config.checkId) return "missing";
+  if (
+    !result.definitionHash ||
+    result.definitionHash !== config.definitionHash ||
+    result.boundFingerprint !== currentFingerprint
+  )
+    return "stale";
+  if (result.status === "passed" && result.exitCode !== 0) return "failed";
   return result.status;
 }

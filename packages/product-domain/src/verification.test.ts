@@ -36,6 +36,7 @@ function result(
 ): TrustedCheckResult {
   return {
     checkId: "typecheck",
+    definitionHash: config.definitionHash,
     command: config.command,
     directory: config.directory,
     timeoutMs: config.timeoutMs,
@@ -88,6 +89,23 @@ describe("diff fingerprint and staleness", () => {
 });
 
 describe("trusted checks", () => {
+  it("invalidates a result when the approved definition changes", () => {
+    const previous = result("passed", "fp");
+    expect(statusOf({ ...config, definitionHash: "new-definition" }, previous, "fp")).toBe("stale");
+  });
+
+  it("does not use another check's result", () => {
+    expect(statusOf(config, { ...result("passed", "fp"), checkId: "other" }, "fp")).toBe("missing");
+  });
+
+  it("treats legacy results without a definition identity as stale", () => {
+    expect(statusOf(config, { ...result("passed", "fp"), definitionHash: "" }, "fp")).toBe("stale");
+  });
+
+  it("refuses a passed label when the process failed", () => {
+    expect(statusOf(config, { ...result("passed", "fp"), exitCode: 1 }, "fp")).toBe("failed");
+  });
+
   it("treats an absent result as missing", () => {
     expect(statusOf(config, undefined, "fp")).toBe("missing");
   });
@@ -101,9 +119,9 @@ describe("trusted checks", () => {
   });
 
   it("a passed result is current only when bound to the current fingerprint", () => {
-    expect(isCurrentResult(result("passed", "fp"), "fp")).toBe(true);
-    expect(isCurrentResult(result("passed", "old"), "fp")).toBe(false);
-    expect(isCurrentResult(result("failed", "fp"), "fp")).toBe(false);
+    expect(isCurrentResult(config, result("passed", "fp"), "fp")).toBe(true);
+    expect(isCurrentResult(config, result("passed", "old"), "fp")).toBe(false);
+    expect(isCurrentResult(config, result("failed", "fp"), "fp")).toBe(false);
   });
 
   it("an agent's textual claim never enters the result set", () => {

@@ -8,6 +8,7 @@ export * from "./planLifecycle.ts";
 export * from "./planValidation.ts";
 export * from "./fingerprint.ts";
 export * from "./trustedCheck.ts";
+export * from "./runTrustedCheck.ts";
 export * from "./verificationEvidence.ts";
 export * from "./humanAcceptance.ts";
 export * from "./leases.ts";

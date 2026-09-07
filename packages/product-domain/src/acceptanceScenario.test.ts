@@ -172,6 +172,7 @@ describe("fake-provider acceptance scenario", () => {
     };
     const result = {
       checkId: check.checkId,
+      definitionHash: check.definitionHash,
       command: check.command,
       directory: check.directory,
       timeoutMs: check.timeoutMs,

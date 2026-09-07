@@ -316,19 +316,12 @@ it.live("runs the first vertical slice: plan → approve → dispatch → verify
         required: true,
         definitionHash: "def-hash-1",
       };
-      const checkResult: Domain.TrustedCheckResult = {
-        checkId: check.checkId,
-        command: check.command,
-        directory: check.directory,
-        timeoutMs: check.timeoutMs,
-        status: "passed",
-        exitCode: 0,
-        startedAt: nowIso(),
-        finishedAt: nowIso(),
-        boundFingerprint: fingerprint,
-      };
-      assert.equal(Domain.statusOf(check, checkResult, fingerprint), "passed");
-      assert.equal(Domain.isCurrentResult(checkResult, fingerprint), true);
+      const approvedCheck = { ...check, definitionHash: Domain.computeDefinitionHash(check) };
+      const checkResult = yield* Effect.promise(() =>
+        Domain.runTrustedCheck(approvedCheck, fingerprint),
+      );
+      assert.equal(Domain.statusOf(approvedCheck, checkResult, fingerprint), "passed");
+      assert.equal(Domain.isCurrentResult(approvedCheck, checkResult, fingerprint), true);
       // A changed diff marks the result stale; an absent result is missing.
       const changedFingerprint = Domain.computeDiffFingerprint({
         baseRef: ref1,
@@ -342,8 +335,8 @@ it.live("runs the first vertical slice: plan → approve → dispatch → verify
           },
         ],
       });
-      assert.equal(Domain.statusOf(check, checkResult, changedFingerprint), "stale");
-      assert.equal(Domain.statusOf(check, undefined, fingerprint), "missing");
+      assert.equal(Domain.statusOf(approvedCheck, checkResult, changedFingerprint), "stale");
+      assert.equal(Domain.statusOf(approvedCheck, undefined, fingerprint), "missing");
 
       // 11. Review findings are preserved on the evidence.
       const reviewed: Domain.VerificationEvidence = {
