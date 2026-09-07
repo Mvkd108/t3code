@@ -1,0 +1,70 @@
+/**
+ * Trusted checks.
+ *
+ * A trusted check is explicitly configured, host-owned, and safe to run:
+ * - command is an argv array executed with `shell: false`,
+ * - environment is an allowlist carried in the configuration,
+ * - a timeout bounds execution,
+ * - the result records command identity, exit code, and timing, and
+ * - every result is bound to the exact diff fingerprint it ran against.
+ *
+ * Results distinguish missing, running, passed, failed, and stale. An agent's
+ * textual claim that checks passed is never trusted.
+ */
+
+import * as NodeCrypto from "node:crypto";
+
+export type CheckStatus = "missing" | "running" | "passed" | "failed" | "stale";
+
+export interface TrustedCheckConfig {
+  readonly checkId: string;
+  /** argv, executed with shell:false. */
+  readonly command: ReadonlyArray<string>;
+  readonly directory: string;
+  readonly timeoutMs: number;
+  /** Allowlisted environment: only these keys are passed to the child. */
+  readonly environment: ReadonlyArray<string>;
+  /** A check whose status is "required" blocks merge readiness until current. */
+  readonly required: boolean;
+  /** Content hash of this definition; a changed definition is a new check. */
+  readonly definitionHash: string;
+}
+
+export interface TrustedCheckResult {
+  readonly checkId: string;
+  readonly command: ReadonlyArray<string>;
+  readonly directory: string;
+  readonly timeoutMs: number;
+  readonly status: CheckStatus;
+  readonly exitCode?: number | undefined;
+  readonly startedAt?: string | undefined;
+  readonly finishedAt?: string | undefined;
+  /** Diff fingerprint this result ran against. */
+  readonly boundFingerprint: string;
+}
+
+export function computeDefinitionHash(config: Omit<TrustedCheckConfig, "definitionHash">): string {
+  const canonical = JSON.stringify({
+    checkId: config.checkId,
+    command: config.command,
+    directory: config.directory,
+    timeoutMs: config.timeoutMs,
+    environment: config.environment,
+    required: config.required,
+  });
+  return NodeCrypto.createHash("sha256").update(canonical).digest("hex");
+}
+
+export function isCurrentResult(result: TrustedCheckResult, currentFingerprint: string): boolean {
+  return result.status === "passed" && result.boundFingerprint === currentFingerprint;
+}
+
+export function statusOf(
+  config: TrustedCheckConfig,
+  result: TrustedCheckResult | undefined,
+  currentFingerprint: string,
+): CheckStatus {
+  if (!result) return "missing";
+  if (result.boundFingerprint !== currentFingerprint) return "stale";
+  return result.status;
+}

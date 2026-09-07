@@ -1,0 +1,53 @@
+/**
+ * StructuredPlan is the validated, approval-gated unit of work.
+ *
+ * A controller produces one from a natural-language objective; the plan is
+ * validated structurally, resolved to exact execution targets, rendered for
+ * approval, and only then dispatched. An approved plan is immutable.
+ */
+
+import type { ResolvedExecutionTarget } from "./executionTarget.ts";
+
+export type ApprovalAction = "approved" | "rejected" | "revised";
+
+export interface PlanApproval {
+  readonly state: "draft" | "awaiting-approval" | "approved" | "rejected" | "revised";
+  readonly approvedAt?: string | undefined;
+  readonly approvedBy?: string | undefined;
+  readonly rejectionReason?: string | undefined;
+  /** Plan id this plan revises. */
+  readonly revisionOf?: string | undefined;
+  readonly revisedAt?: string | undefined;
+}
+
+export interface PermissionRequest {
+  readonly permission: string;
+  readonly justification: string;
+}
+
+export interface RiskNote {
+  readonly risk: string;
+  readonly mitigation?: string | undefined;
+}
+
+export interface PlanStep {
+  readonly id: string;
+  readonly objective: string;
+  readonly roles: ReadonlyArray<string>;
+  readonly target: ResolvedExecutionTarget;
+  readonly dependencies: ReadonlyArray<string>;
+  /** Steps sharing a parallel group may execute concurrently. */
+  readonly parallelGroup?: string | undefined;
+  readonly requestedPermissions: ReadonlyArray<PermissionRequest>;
+  readonly risks: ReadonlyArray<RiskNote>;
+}
+
+export interface StructuredPlan {
+  readonly planId: string;
+  readonly objective: string;
+  readonly createdAt: string;
+  readonly steps: ReadonlyArray<PlanStep>;
+  readonly approval: PlanApproval;
+  readonly requestedPermissions: ReadonlyArray<PermissionRequest>;
+  readonly risks: ReadonlyArray<RiskNote>;
+}
