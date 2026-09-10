@@ -1,0 +1,375 @@
+/**
+ * Product HTTP surface: wire schemas, errors, and the `ProductHttpApi`
+ * contract for the durable plan/approval/dispatch flow.
+ *
+ * The handler layer lives in the host (`apps/server/src/product/http.ts`); this
+ * module is the fork-thin wire contract a client (or the future operator UI)
+ * imports, so the durable flow is exposed over real HTTP and typed end to end.
+ */
+
+import * as Schema from "effect/Schema";
+import * as HttpApi from "effect/unstable/httpapi/HttpApi";
+import * as HttpApiEndpoint from "effect/unstable/httpapi/HttpApiEndpoint";
+import * as HttpApiGroup from "effect/unstable/httpapi/HttpApiGroup";
+import * as HttpServerRespondable from "effect/unstable/http/HttpServerRespondable";
+import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
+import { EnvironmentAuthenticatedAuth, EnvironmentScopeRequiredError } from "@t3tools/contracts";
+
+// ---- Wire schemas (mirror the product-domain shapes) ----
+
+export const PermissionRequestWire = Schema.Struct({
+  permission: Schema.String,
+  justification: Schema.String,
+});
+
+export const RiskNoteWire = Schema.Struct({
+  risk: Schema.String,
+  mitigation: Schema.optional(Schema.String),
+});
+
+export const WorktreePolicyWire = Schema.Union([
+  Schema.Struct({ mode: Schema.Literal("existing"), worktreePath: Schema.String }),
+  Schema.Struct({ mode: Schema.Literal("create-isolated") }),
+]);
+
+export const SessionPolicyWire = Schema.Struct({
+  mode: Schema.Union([Schema.Literal("resume"), Schema.Literal("fresh")]),
+  restartSafe: Schema.Boolean,
+});
+
+export const ResolvedExecutionTargetWire = Schema.Struct({
+  providerInstanceId: Schema.String,
+  providerDriver: Schema.String,
+  providerModelId: Schema.String,
+  displayModelName: Schema.optional(Schema.String),
+  reasoning: Schema.optional(Schema.String),
+  agentProfile: Schema.String,
+  projectId: Schema.optional(Schema.String),
+  worktreePolicy: WorktreePolicyWire,
+  sessionPolicy: SessionPolicyWire,
+});
+
+export const PlanStepWire = Schema.Struct({
+  id: Schema.String,
+  objective: Schema.String,
+  roles: Schema.Array(Schema.String),
+  target: ResolvedExecutionTargetWire,
+  dependencies: Schema.Array(Schema.String),
+  parallelGroup: Schema.optional(Schema.String),
+  requestedPermissions: Schema.Array(PermissionRequestWire),
+  risks: Schema.Array(RiskNoteWire),
+});
+
+export const PlanApprovalWire = Schema.Struct({
+  state: Schema.Union([
+    Schema.Literal("draft"),
+    Schema.Literal("awaiting-approval"),
+    Schema.Literal("approved"),
+    Schema.Literal("rejected"),
+    Schema.Literal("revised"),
+  ]),
+  approvedAt: Schema.optional(Schema.String),
+  approvedBy: Schema.optional(Schema.String),
+  rejectionReason: Schema.optional(Schema.String),
+  revisionOf: Schema.optional(Schema.String),
+  revisedAt: Schema.optional(Schema.String),
+});
+
+export const StructuredPlanWire = Schema.Struct({
+  planId: Schema.String,
+  objective: Schema.String,
+  createdAt: Schema.String,
+  steps: Schema.Array(PlanStepWire),
+  approval: PlanApprovalWire,
+  requestedPermissions: Schema.Array(PermissionRequestWire),
+  risks: Schema.Array(RiskNoteWire),
+});
+
+export const TrustedCheckConfigWire = Schema.Struct({
+  checkId: Schema.String,
+  command: Schema.Array(Schema.String),
+  directory: Schema.String,
+  timeoutMs: Schema.Number,
+  environment: Schema.Array(Schema.String),
+  required: Schema.Boolean,
+  definitionHash: Schema.String,
+});
+
+export const TrustedCheckResultWire = Schema.Struct({
+  checkId: Schema.String,
+  definitionHash: Schema.String,
+  command: Schema.Array(Schema.String),
+  directory: Schema.String,
+  timeoutMs: Schema.Number,
+  status: Schema.Union([
+    Schema.Literal("missing"),
+    Schema.Literal("running"),
+    Schema.Literal("passed"),
+    Schema.Literal("failed"),
+    Schema.Literal("stale"),
+  ]),
+  exitCode: Schema.optional(Schema.Number),
+  startedAt: Schema.optional(Schema.String),
+  finishedAt: Schema.optional(Schema.String),
+  boundFingerprint: Schema.String,
+});
+
+export const ConflictRecordWire = Schema.Struct({
+  path: Schema.String,
+  message: Schema.String,
+});
+
+export const ReviewFindingWire = Schema.Struct({
+  id: Schema.String,
+  severity: Schema.Union([
+    Schema.Literal("note"),
+    Schema.Literal("warning"),
+    Schema.Literal("blocking"),
+  ]),
+  summary: Schema.String,
+  path: Schema.optional(Schema.String),
+  correctionRunId: Schema.optional(Schema.String),
+});
+
+export const VerificationEvidenceWire = Schema.Struct({
+  evidenceId: Schema.String,
+  runId: Schema.String,
+  sessionId: Schema.optional(Schema.String),
+  providerInstanceId: Schema.optional(Schema.String),
+  providerModelId: Schema.optional(Schema.String),
+  projectId: Schema.String,
+  worktreePath: Schema.String,
+  baseRef: Schema.String,
+  currentRef: Schema.String,
+  diffFingerprint: Schema.String,
+  changedFiles: Schema.Array(Schema.String),
+  conflicts: Schema.Array(ConflictRecordWire),
+  trustedCheckResults: Schema.Array(TrustedCheckResultWire),
+  reviewFindings: Schema.Array(ReviewFindingWire),
+  capturedAt: Schema.String,
+});
+
+export const HumanAcceptanceWire = Schema.Struct({
+  runId: Schema.String,
+  accepted: Schema.Boolean,
+  decidedAt: Schema.String,
+  decidedBy: Schema.String,
+  note: Schema.optional(Schema.String),
+  planId: Schema.optional(Schema.String),
+});
+
+export const PrepareDispatchRequestWire = Schema.Struct({
+  planId: Schema.String,
+  stepId: Schema.String,
+  threadId: Schema.String,
+  commandId: Schema.String,
+  now: Schema.String,
+  worktreePath: Schema.optional(Schema.String),
+  agentProfiles: Schema.Array(Schema.String),
+  capabilities: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+});
+
+export const PreparedDispatchWire = Schema.Struct({
+  runId: Schema.String,
+  stepId: Schema.String,
+  planId: Schema.String,
+  commandId: Schema.String,
+  threadId: Schema.String,
+  worktreePath: Schema.String,
+  providerInstanceId: Schema.String,
+  providerModelId: Schema.String,
+  modelSelection: Schema.Struct({
+    instanceId: Schema.String,
+    model: Schema.String,
+  }),
+});
+
+export const CompleteDispatchRequestWire = Schema.Struct({
+  runId: Schema.String,
+  stepId: Schema.String,
+  status: Schema.Union([Schema.Literal("completed"), Schema.Literal("failed")]),
+  finishedAt: Schema.String,
+  detail: Schema.optional(Schema.String),
+});
+
+export const ReconcileResultWire = Schema.Struct({
+  inFlightDispatches: Schema.Array(
+    Schema.Struct({
+      runId: Schema.String,
+      stepId: Schema.String,
+      commandId: Schema.String,
+      worktreePath: Schema.String,
+      providerInstanceId: Schema.String,
+      providerModelId: Schema.String,
+      dispatchedAt: Schema.String,
+    }),
+  ),
+  activeLeases: Schema.Array(
+    Schema.Struct({
+      leaseId: Schema.String,
+      worktreePath: Schema.String,
+      kind: Schema.Union([Schema.Literal("writer"), Schema.Literal("reader")]),
+      holderId: Schema.String,
+      acquiredAt: Schema.String,
+      heartbeatAt: Schema.String,
+    }),
+  ),
+});
+
+// ---- Product HTTP errors ----
+
+export class ProductHttpValidationError extends Schema.TaggedErrorClass<ProductHttpValidationError>()(
+  "ProductHttpValidationError",
+  {
+    code: Schema.Literal("product_invalid_request"),
+    message: Schema.String,
+  },
+  { httpApiStatus: 400 },
+) {
+  [HttpServerRespondable.symbol]() {
+    return HttpServerResponse.schemaJson(ProductHttpValidationError)(this, { status: 400 });
+  }
+}
+
+export class ProductHttpNotFoundError extends Schema.TaggedErrorClass<ProductHttpNotFoundError>()(
+  "ProductHttpNotFoundError",
+  {
+    code: Schema.Literal("product_not_found"),
+    resource: Schema.String,
+  },
+  { httpApiStatus: 404 },
+) {
+  [HttpServerRespondable.symbol]() {
+    return HttpServerResponse.schemaJson(ProductHttpNotFoundError)(this, { status: 404 });
+  }
+}
+
+export class ProductHttpConflictError extends Schema.TaggedErrorClass<ProductHttpConflictError>()(
+  "ProductHttpConflictError",
+  {
+    code: Schema.Literal("product_conflict"),
+    reason: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {
+  [HttpServerRespondable.symbol]() {
+    return HttpServerResponse.schemaJson(ProductHttpConflictError)(this, { status: 409 });
+  }
+}
+
+export class ProductHttpInternalError extends Schema.TaggedErrorClass<ProductHttpInternalError>()(
+  "ProductHttpInternalError",
+  {
+    code: Schema.Literal("product_internal_error"),
+    message: Schema.String,
+  },
+  { httpApiStatus: 500 },
+) {
+  [HttpServerRespondable.symbol]() {
+    return HttpServerResponse.schemaJson(ProductHttpInternalError)(this, { status: 500 });
+  }
+}
+
+export const ProductHttpErrors = [
+  ProductHttpValidationError,
+  ProductHttpNotFoundError,
+  ProductHttpConflictError,
+  ProductHttpInternalError,
+  EnvironmentScopeRequiredError,
+] as const;
+
+// ---- API contract ----
+
+export class ProductProductHttpApi extends HttpApiGroup.make("product")
+  .add(
+    HttpApiEndpoint.post("savePlan", "/api/product/plans", {
+      payload: StructuredPlanWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("loadPlan", "/api/product/plans/:planId", {
+      params: Schema.Struct({ planId: Schema.String }),
+      success: StructuredPlanWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("saveApproval", "/api/product/plans/:planId/approval", {
+      params: Schema.Struct({ planId: Schema.String }),
+      payload: PlanApprovalWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("loadApproval", "/api/product/plans/:planId/approval", {
+      params: Schema.Struct({ planId: Schema.String }),
+      success: PlanApprovalWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("saveCheckDefinition", "/api/product/check-definitions", {
+      payload: TrustedCheckConfigWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("listCheckDefinitions", "/api/product/check-definitions", {
+      success: Schema.Array(TrustedCheckConfigWire),
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("saveEvidence", "/api/product/evidence", {
+      payload: VerificationEvidenceWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("loadEvidenceByRun", "/api/product/evidence/:runId", {
+      params: Schema.Struct({ runId: Schema.String }),
+      success: Schema.Array(VerificationEvidenceWire),
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("saveAcceptance", "/api/product/acceptance", {
+      payload: HumanAcceptanceWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("loadAcceptance", "/api/product/acceptance/:runId", {
+      params: Schema.Struct({ runId: Schema.String }),
+      success: Schema.NullOr(HumanAcceptanceWire),
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("prepareDispatch", "/api/product/dispatch/prepare", {
+      payload: PrepareDispatchRequestWire,
+      success: PreparedDispatchWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("completeDispatch", "/api/product/dispatch/complete", {
+      payload: CompleteDispatchRequestWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("reconcile", "/api/product/reconcile", {
+      success: ReconcileResultWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  ) {}
+
+export class ProductHttpApi extends HttpApi.make("product").add(ProductProductHttpApi) {}

@@ -57,6 +57,43 @@ export function approve(
   };
 }
 
+/**
+ * Apply a client-provided approval decision to a plan through the lifecycle
+ * state machine. Rejects the transition when the request is out of order
+ * (e.g. approving a draft, or approving twice).
+ */
+export function applyApproval(
+  plan: StructuredPlan,
+  approval: PlanApproval,
+  now: string,
+): PlanLifecycleResult {
+  switch (approval.state) {
+    case "approved": {
+      if (plan.approval.state === "approved") {
+        return {
+          ok: false,
+          error: { kind: "already-approved", approvedAt: plan.approval.approvedAt ?? "" },
+        };
+      }
+      const awaiting =
+        plan.approval.state === "awaiting-approval"
+          ? { ok: true as const, plan }
+          : requestApproval(plan);
+      if (!awaiting.ok) {
+        return awaiting;
+      }
+      return approve(awaiting.plan, approval.approvedBy ?? "operator", now);
+    }
+    case "rejected":
+      return reject(plan, approval.approvedBy ?? "operator", approval.rejectionReason ?? "", now);
+    case "draft":
+    case "awaiting-approval":
+      return requestApproval(plan);
+    case "revised":
+      return { ok: false, error: { kind: "not-awaiting-approval", state: plan.approval.state } };
+  }
+}
+
 export function reject(
   plan: StructuredPlan,
   rejectedBy: string,

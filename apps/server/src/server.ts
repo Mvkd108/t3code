@@ -133,6 +133,9 @@ import {
   persistServerRuntimeState,
 } from "./serverRuntimeState.ts";
 import { orchestrationHttpApiLayer } from "./orchestration/http.ts";
+import { productHttpApiLayer } from "./product/http.ts";
+import { ProductDispatchLive, ProductStoreLive } from "@review-workspace-next/product-store";
+import { ProductHttpApi } from "@review-workspace-next/product-store/http";
 import * as NetService from "@t3tools/shared/Net";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import { disableTailscaleServe, ensureTailscaleServe } from "@t3tools/tailscale";
@@ -544,6 +547,16 @@ export const makeRoutesLayer = Layer.mergeAll(
       Layer.provide(orchestrationHttpApiLayer),
       Layer.provide(pullRequestHttpApiLayer),
       Layer.provide(serverEnvironmentHttpApiLayer),
+      Layer.provide(environmentAuthenticatedAuthLayer),
+    ),
+    HttpApiBuilder.layer(ProductHttpApi).pipe(
+      Layer.provide(productHttpApiLayer),
+      Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+      Layer.provide(
+        ProductDispatchLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+        ),
+      ),
       Layer.provide(environmentAuthenticatedAuthLayer),
     ),
     otlpTracesProxyRouteLayer,

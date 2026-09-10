@@ -1,0 +1,189 @@
+/**
+ * ProductDispatchLive: the durable dispatch gate over ProductStore.
+ *
+ * prepareDispatch:
+ *   1. loads the stored plan (rejecting a missing one),
+ *   2. re-validates it with validatePlan (unapproved → unapproved; structural
+ *      errors → invalid-plan),
+ *   3. resolves the step's worktree: an `existing` target uses the pinned path
+ *      from the approved plan; a `create-isolated` target needs the host-allocated
+ *      path from the input,
+ *   4. refuses a second dispatch of the same run/step (already-dispatched while
+ *      in flight, duplicate-command once terminal),
+ *   5. acquires a durable canonical writer lease,
+ *   6. records the dispatch with the exact provider/model pinned by the plan,
+ *   7. returns a PreparedDispatch carrying the pinned model selection.
+ */
+
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+
+import {
+  DEFAULT_AGENT_PROFILES,
+  canonicalPath,
+  validatePlan,
+} from "@review-workspace-next/product-domain";
+
+import { ProductStore } from "./ProductStore.ts";
+import {
+  ProductDispatch,
+  type PreparedDispatch,
+  type ProductDispatchShape,
+} from "./ProductDispatch.ts";
+
+const makeProductDispatch = Effect.gen(function* () {
+  const store = yield* ProductStore;
+
+  const prepareDispatch: ProductDispatchShape["prepareDispatch"] = (input) =>
+    Effect.gen(function* () {
+      const stored = yield* store.loadPlan(input.planId);
+      if (Option.isNone(stored)) {
+        return yield* Effect.fail({ kind: "unknown-plan", planId: input.planId } as const);
+      }
+      const plan = stored.value;
+      if (plan.approval.state !== "approved") {
+        return yield* Effect.fail({ kind: "unapproved", planId: plan.planId } as const);
+      }
+      const structural = validatePlan(plan, {
+        agentProfiles:
+          input.agentProfiles.size > 0
+            ? input.agentProfiles
+            : new Set(DEFAULT_AGENT_PROFILES.map((profile) => profile.id)),
+        ...(input.capabilities ? { capabilities: input.capabilities } : {}),
+      }).filter((error) => error.kind !== "unapproved");
+      if (structural.length > 0) {
+        return yield* Effect.fail({
+          kind: "invalid-plan",
+          planId: plan.planId,
+          errors: structural,
+        } as const);
+      }
+
+      const step = plan.steps.find((candidate) => candidate.id === input.stepId);
+      if (!step) {
+        return yield* Effect.fail({ kind: "unknown-step", stepId: input.stepId } as const);
+      }
+
+      const worktreePath =
+        step.target.worktreePolicy.mode === "existing"
+          ? canonicalPath(step.target.worktreePolicy.worktreePath)
+          : canonicalPath(input.worktreePath ?? "");
+      if (!worktreePath) {
+        return yield* Effect.fail({ kind: "worktree-required", stepId: input.stepId } as const);
+      }
+
+      const existing = yield* store.getDispatch(plan.planId, step.id);
+      if (Option.isSome(existing)) {
+        if (existing.value.outcomeStatus === null) {
+          return yield* Effect.fail({
+            kind: "already-dispatched",
+            runId: plan.planId,
+            stepId: step.id,
+            commandId: existing.value.commandId,
+          } as const);
+        }
+        return yield* Effect.fail({
+          kind: "duplicate-command",
+          runId: plan.planId,
+          stepId: step.id,
+          commandId: existing.value.commandId,
+        } as const);
+      }
+
+      const acquired = yield* store.acquireWriter(worktreePath, plan.planId, input.now);
+      if (!acquired.ok) {
+        const holderId =
+          acquired.error.kind === "writer-held" ? acquired.error.holderId : plan.planId;
+        return yield* Effect.fail({
+          kind: "lease-held",
+          worktreePath,
+          holderId,
+        } as const);
+      }
+
+      const providerInstanceId = step.target.providerInstanceId;
+      const providerModelId = step.target.providerModelId;
+      yield* store.recordDispatch({
+        runId: plan.planId,
+        stepId: step.id,
+        planId: plan.planId,
+        commandId: input.commandId,
+        threadId: input.threadId,
+        worktreePath: acquired.lease.worktreePath,
+        providerInstanceId,
+        providerModelId,
+        dispatchedAt: input.now,
+        leaseId: acquired.lease.leaseId,
+        leaseHeartbeatToken: acquired.lease.heartbeatToken,
+        outcomeStatus: null,
+      });
+
+      const prepared: PreparedDispatch = {
+        runId: plan.planId,
+        stepId: step.id,
+        planId: plan.planId,
+        commandId: input.commandId,
+        threadId: input.threadId,
+        worktreePath: acquired.lease.worktreePath,
+        providerInstanceId,
+        providerModelId,
+        modelSelection: { instanceId: providerInstanceId, model: providerModelId },
+      };
+      return prepared;
+    });
+
+  const completeDispatch: ProductDispatchShape["completeDispatch"] = (input) =>
+    Effect.gen(function* () {
+      const existing = yield* store.getDispatch(input.runId, input.stepId);
+      if (Option.isNone(existing)) {
+        return yield* Effect.fail({ kind: "unknown-step", stepId: input.stepId } as const);
+      }
+      const record = existing.value;
+      if (record.outcomeStatus !== null) {
+        return yield* Effect.fail({
+          kind: "duplicate-command",
+          runId: input.runId,
+          stepId: input.stepId,
+          commandId: record.commandId,
+        } as const);
+      }
+      yield* store.markDispatchOutcome(
+        input.runId,
+        input.stepId,
+        input.status,
+        input.finishedAt,
+        input.detail,
+      );
+      yield* store.release(record.leaseId, record.leaseHeartbeatToken, input.finishedAt);
+    });
+
+  const reconcile: ProductDispatchShape["reconcile"] = () =>
+    Effect.gen(function* () {
+      const inFlight = yield* store.listInFlightDispatches();
+      const activeLeases = yield* store.loadActiveLeases();
+      return {
+        inFlightDispatches: inFlight.map((dispatch) => ({
+          runId: dispatch.runId,
+          stepId: dispatch.stepId,
+          commandId: dispatch.commandId,
+          worktreePath: dispatch.worktreePath,
+          providerInstanceId: dispatch.providerInstanceId,
+          providerModelId: dispatch.providerModelId,
+          dispatchedAt: dispatch.dispatchedAt,
+        })),
+        activeLeases: activeLeases.map((lease) => ({
+          leaseId: lease.leaseId,
+          worktreePath: lease.worktreePath,
+          kind: lease.kind,
+          holderId: lease.holderId,
+          acquiredAt: lease.acquiredAt,
+          heartbeatAt: lease.heartbeatAt,
+        })),
+      };
+    });
+
+  return { prepareDispatch, completeDispatch, reconcile };
+});
+
+export const ProductDispatchLive = Layer.effect(ProductDispatch, makeProductDispatch);

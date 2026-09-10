@@ -1,0 +1,50 @@
+{
+  "name": "@review-workspace-next/product-store",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./migrations": {
+      "types": "./src/migrations.ts",
+      "import": "./src/migrations.ts"
+    },
+    "./ProductStore": {
+      "types": "./src/ProductStore.ts",
+      "import": "./src/ProductStore.ts"
+    },
+    "./ProductStoreLive": {
+      "types": "./src/ProductStoreLive.ts",
+      "import": "./src/ProductStoreLive.ts"
+    },
+    "./ProductDispatch": {
+      "types": "./src/ProductDispatch.ts",
+      "import": "./src/ProductDispatch.ts"
+    },
+    "./ProductDispatchLive": {
+      "types": "./src/ProductDispatchLive.ts",
+      "import": "./src/ProductDispatchLive.ts"
+    },
+    "./http": {
+      "types": "./src/http.ts",
+      "import": "./src/http.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsgo --noEmit",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@review-workspace-next/product-domain": "workspace:*",
+    "@t3tools/contracts": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@t3tools/shared": "workspace:*",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

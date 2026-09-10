@@ -12,6 +12,23 @@ result manually. Durable host approval/storage, UI integration, bounded check
 logs, process-tree cancellation, and real-provider end-to-end proof remain.
 The September 7 tables below describe the original migration checkpoint.
 
+Continuation September 10: durable host storage is now implemented as a new
+`@review-workspace-next/product-store` package that composes over the T3
+host's `SqlClient.SqlClient` and runs its own additive migrations in a private
+`review_migrations` table. Plans, approvals, check definitions, evidence,
+human acceptances, canonical-path worktree leases, and dispatch records
+persist in the host's SQLite. `ProductDispatch.prepareDispatch` validates the
+stored approved plan, holds a durable writer lease, pins the exact
+provider/model, and records the dispatch; `completeDispatch` records the
+outcome and releases the lease; `reconcile` is the restart-replay surface. A
+server integration test (`apps/server/integration/durableDispatch.integration
+.test.ts`) runs the full loop against the real engine and proves replay and
+duplicate-command behavior. The store is not yet composed into the running
+server or an HTTP surface, and the live-provider criterion is still blocked by
+the machine's `~/.codex/config.toml` (owner decision) plus the Codex usage
+window. See `C:\Users\madha\projects\review-workspace\context\sessions\
+2026-09-10-durable-host.md`.
+
 The checkpoint is not self-cleared. This report is submitted for independent
 review by a different frontier model. Exact base and ending commits:
 
@@ -106,6 +123,23 @@ Complete table in `docs/internals/migration-map.md`. Summary:
 | Defer                           | Mobile product changes; Grok/Cursor/Antigravity specifics; T3 Connect; marketing site                                                                                                                                                 |
 
 ## Implemented vertical slice
+
+### Durable product store + HTTP surface (2026-09-10/11)
+
+`packages/product-store` persists plans, approvals, check definitions,
+evidence, human acceptances, canonical-path worktree leases, and dispatch
+records in the host SQLite (private `review_migrations` table). Dispatch
+validates the stored approved plan, holds a durable writer lease, pins the
+exact provider/model, and records the dispatch; replay and duplicate-command
+behavior are proven. The store is composed into `apps/server` and exposed as
+`ProductHttpApi` (`packages/product-store/src/http.ts`, 13 endpoints under
+`/api/product/*`, gated by `EnvironmentAuthenticatedAuth` + the orchestration
+scopes), with handlers in `apps/server/src/product/http.ts` and an end-to-end
+HTTP integration test (`integration/productHttp.integration.test.ts`). The
+product branch in `makeRoutesLayer` self-contains its `SqlClient` via
+`PersistenceLayerLive` so the running server's requirement surface is
+unchanged. See `sessions/2026-09-11-product-http-surface.md` in the context
+record.
 
 `apps/server/integration/verticalSlice.integration.test.ts` runs the full
 loop against T3's real orchestration engine, SQLite event store, reactors,

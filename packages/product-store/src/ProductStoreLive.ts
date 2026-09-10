@@ -1,0 +1,634 @@
+/**
+ * SQLite-backed ProductStore.
+ *
+ * Runs the product store's own migrations (in the private `review_migrations`
+ * table) before building the repository, so the store is self-contained on any
+ * host that provides `SqlClient.SqlClient`. Every table is namespaced `review_*`
+ * and never collides with the T3 host schema.
+ */
+
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlSchema from "effect/unstable/sql/SqlSchema";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import {
+  canonicalPath,
+  type HumanAcceptance,
+  type PlanApproval,
+  type StructuredPlan,
+  type TrustedCheckConfig,
+  type VerificationEvidence,
+  type WorktreeLease,
+} from "@review-workspace-next/product-domain";
+
+import { runProductStoreMigrations } from "./migrations.ts";
+import { ProductStore, type DispatchRecord, type ProductStoreShape } from "./ProductStore.ts";
+import { ProductStoreDecodeError, ProductStoreError } from "./errors.ts";
+
+const toSqlError = (operation: string) => (cause: unknown) =>
+  new ProductStoreError({ operation, cause });
+
+const toStoreError = (operation: string) => (cause: unknown) =>
+  Schema.isSchemaError(cause)
+    ? ProductStoreDecodeError.fromSchemaError(operation, cause)
+    : new ProductStoreError({ operation, cause });
+
+const json = (value: unknown) => JSON.stringify(value);
+
+// Input schemas carry the JSON blobs as opaque values; result schemas decode
+// them with `fromJsonString`.
+const SavePlanRequest = Schema.Struct({
+  planId: Schema.String,
+  planJson: Schema.Unknown,
+  approvalState: Schema.String,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+
+const SaveApprovalRequest = Schema.Struct({
+  planId: Schema.String,
+  approvalJson: Schema.Unknown,
+  decidedAt: Schema.String,
+});
+
+const SaveCheckDefinitionRequest = Schema.Struct({
+  checkId: Schema.String,
+  definitionJson: Schema.Unknown,
+  definitionHash: Schema.String,
+  createdAt: Schema.String,
+});
+
+const SaveEvidenceRequest = Schema.Struct({
+  evidenceId: Schema.String,
+  runId: Schema.String,
+  evidenceJson: Schema.Unknown,
+  capturedAt: Schema.String,
+});
+
+const SaveAcceptanceRequest = Schema.Struct({
+  runId: Schema.String,
+  acceptanceJson: Schema.Unknown,
+  decidedAt: Schema.String,
+});
+
+const LeaseRequest = Schema.Struct({
+  leaseId: Schema.String,
+  worktreePath: Schema.String,
+  kind: Schema.String,
+  holderId: Schema.String,
+  acquiredAt: Schema.String,
+  heartbeatAt: Schema.String,
+  heartbeatToken: Schema.String,
+  releasedAt: Schema.NullOr(Schema.String),
+});
+
+const DispatchRequest = Schema.Struct({
+  runId: Schema.String,
+  stepId: Schema.String,
+  planId: Schema.String,
+  commandId: Schema.String,
+  threadId: Schema.String,
+  worktreePath: Schema.String,
+  providerInstanceId: Schema.String,
+  providerModelId: Schema.String,
+  dispatchedAt: Schema.String,
+  leaseId: Schema.String,
+  leaseHeartbeatToken: Schema.String,
+  outcomeStatus: Schema.NullOr(Schema.String),
+  outcomeDetail: Schema.NullOr(Schema.String),
+  finishedAt: Schema.NullOr(Schema.String),
+});
+
+const PlanRow = Schema.Struct({
+  planId: Schema.String,
+  planJson: Schema.fromJsonString(Schema.Unknown),
+  approvalState: Schema.String,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+
+const ApprovalRow = Schema.Struct({
+  planId: Schema.String,
+  approvalJson: Schema.fromJsonString(Schema.Unknown),
+  decidedAt: Schema.String,
+});
+
+const CheckDefinitionRow = Schema.Struct({
+  checkId: Schema.String,
+  definitionJson: Schema.fromJsonString(Schema.Unknown),
+  definitionHash: Schema.String,
+  createdAt: Schema.String,
+});
+
+const EvidenceRow = Schema.Struct({
+  evidenceId: Schema.String,
+  runId: Schema.String,
+  evidenceJson: Schema.fromJsonString(Schema.Unknown),
+  capturedAt: Schema.String,
+});
+
+const AcceptanceRow = Schema.Struct({
+  runId: Schema.String,
+  acceptanceJson: Schema.fromJsonString(Schema.Unknown),
+  decidedAt: Schema.String,
+});
+
+const LeaseRow = Schema.Struct({
+  leaseId: Schema.String,
+  worktreePath: Schema.String,
+  kind: Schema.String,
+  holderId: Schema.String,
+  acquiredAt: Schema.String,
+  heartbeatAt: Schema.String,
+  heartbeatToken: Schema.String,
+  releasedAt: Schema.NullOr(Schema.String),
+});
+
+const DispatchRow = Schema.Struct({
+  runId: Schema.String,
+  stepId: Schema.String,
+  planId: Schema.String,
+  commandId: Schema.String,
+  threadId: Schema.String,
+  worktreePath: Schema.String,
+  providerInstanceId: Schema.String,
+  providerModelId: Schema.String,
+  dispatchedAt: Schema.String,
+  leaseId: Schema.String,
+  leaseHeartbeatToken: Schema.String,
+  outcomeStatus: Schema.NullOr(Schema.String),
+  outcomeDetail: Schema.NullOr(Schema.String),
+  finishedAt: Schema.NullOr(Schema.String),
+});
+
+const PlanIdRequest = Schema.Struct({ planId: Schema.String });
+const RunIdRequest = Schema.Struct({ runId: Schema.String });
+const WorktreeRequest = Schema.Struct({ worktreePath: Schema.String });
+const LeaseIdRequest = Schema.Struct({ leaseId: Schema.String });
+const DispatchKeyRequest = Schema.Struct({ runId: Schema.String, stepId: Schema.String });
+
+function toWorktreeLease(row: Schema.Schema.Type<typeof LeaseRow>): WorktreeLease {
+  return {
+    leaseId: row.leaseId,
+    worktreePath: row.worktreePath,
+    kind: row.kind as WorktreeLease["kind"],
+    holderId: row.holderId,
+    acquiredAt: row.acquiredAt,
+    heartbeatAt: row.heartbeatAt,
+    heartbeatToken: row.heartbeatToken,
+    ...(row.releasedAt !== null ? { releasedAt: row.releasedAt } : {}),
+  };
+}
+
+function toDispatchRecord(row: Schema.Schema.Type<typeof DispatchRow>): DispatchRecord {
+  return {
+    runId: row.runId,
+    stepId: row.stepId,
+    planId: row.planId,
+    commandId: row.commandId,
+    threadId: row.threadId,
+    worktreePath: row.worktreePath,
+    providerInstanceId: row.providerInstanceId,
+    providerModelId: row.providerModelId,
+    dispatchedAt: row.dispatchedAt,
+    leaseId: row.leaseId,
+    leaseHeartbeatToken: row.leaseHeartbeatToken,
+    outcomeStatus: row.outcomeStatus as DispatchRecord["outcomeStatus"],
+    ...(row.outcomeDetail !== null ? { outcomeDetail: row.outcomeDetail } : {}),
+    ...(row.finishedAt !== null ? { finishedAt: row.finishedAt } : {}),
+  };
+}
+
+const makeProductStore = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* runProductStoreMigrations();
+
+  const savePlan = SqlSchema.void({
+    Request: SavePlanRequest,
+    execute: (row) =>
+      sql`INSERT INTO review_plans (plan_id, plan_json, approval_state, created_at, updated_at)
+          VALUES (${row.planId}, ${json(row.planJson)}, ${row.approvalState}, ${row.createdAt}, ${row.updatedAt})
+          ON CONFLICT (plan_id) DO UPDATE SET
+            plan_json = excluded.plan_json,
+            approval_state = excluded.approval_state,
+            updated_at = excluded.updated_at`,
+  });
+
+  const loadPlan = SqlSchema.findOneOption({
+    Request: PlanIdRequest,
+    Result: PlanRow,
+    execute: ({ planId }) =>
+      sql`SELECT plan_id AS "planId", plan_json AS "planJson", approval_state AS "approvalState",
+                 created_at AS "createdAt", updated_at AS "updatedAt"
+          FROM review_plans WHERE plan_id = ${planId}`,
+  });
+
+  const saveApproval = SqlSchema.void({
+    Request: SaveApprovalRequest,
+    execute: (row) =>
+      sql`INSERT INTO review_approvals (plan_id, approval_json, decided_at)
+          VALUES (${row.planId}, ${json(row.approvalJson)}, ${row.decidedAt})
+          ON CONFLICT (plan_id) DO UPDATE SET
+            approval_json = excluded.approval_json,
+            decided_at = excluded.decided_at`,
+  });
+
+  const loadApproval = SqlSchema.findOneOption({
+    Request: PlanIdRequest,
+    Result: ApprovalRow,
+    execute: ({ planId }) =>
+      sql`SELECT plan_id AS "planId", approval_json AS "approvalJson", decided_at AS "decidedAt"
+          FROM review_approvals WHERE plan_id = ${planId}`,
+  });
+
+  const saveCheckDefinition = SqlSchema.void({
+    Request: SaveCheckDefinitionRequest,
+    execute: (row) =>
+      sql`INSERT INTO review_check_definitions (check_id, definition_json, definition_hash, created_at)
+          VALUES (${row.checkId}, ${json(row.definitionJson)}, ${row.definitionHash}, ${row.createdAt})
+          ON CONFLICT (check_id) DO UPDATE SET
+            definition_json = excluded.definition_json,
+            definition_hash = excluded.definition_hash`,
+  });
+
+  const loadCheckDefinition = SqlSchema.findOneOption({
+    Request: Schema.Struct({ checkId: Schema.String }),
+    Result: CheckDefinitionRow,
+    execute: ({ checkId }) =>
+      sql`SELECT check_id AS "checkId", definition_json AS "definitionJson",
+                 definition_hash AS "definitionHash", created_at AS "createdAt"
+          FROM review_check_definitions WHERE check_id = ${checkId}`,
+  });
+
+  const listCheckDefinitions = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: CheckDefinitionRow,
+    execute: () =>
+      sql`SELECT check_id AS "checkId", definition_json AS "definitionJson",
+                 definition_hash AS "definitionHash", created_at AS "createdAt"
+          FROM review_check_definitions ORDER BY check_id ASC`,
+  });
+
+  const saveEvidence = SqlSchema.void({
+    Request: SaveEvidenceRequest,
+    execute: (row) =>
+      sql`INSERT INTO review_evidence (evidence_id, run_id, evidence_json, captured_at)
+          VALUES (${row.evidenceId}, ${row.runId}, ${json(row.evidenceJson)}, ${row.capturedAt})
+          ON CONFLICT (evidence_id) DO UPDATE SET
+            run_id = excluded.run_id,
+            evidence_json = excluded.evidence_json,
+            captured_at = excluded.captured_at`,
+  });
+
+  const loadEvidenceByRun = SqlSchema.findAll({
+    Request: RunIdRequest,
+    Result: EvidenceRow,
+    execute: ({ runId }) =>
+      sql`SELECT evidence_id AS "evidenceId", run_id AS "runId", evidence_json AS "evidenceJson",
+                 captured_at AS "capturedAt"
+          FROM review_evidence WHERE run_id = ${runId} ORDER BY captured_at ASC, evidence_id ASC`,
+  });
+
+  const saveAcceptance = SqlSchema.void({
+    Request: SaveAcceptanceRequest,
+    execute: (row) =>
+      sql`INSERT INTO review_acceptances (run_id, acceptance_json, decided_at)
+          VALUES (${row.runId}, ${json(row.acceptanceJson)}, ${row.decidedAt})
+          ON CONFLICT (run_id) DO UPDATE SET
+            acceptance_json = excluded.acceptance_json,
+            decided_at = excluded.decided_at`,
+  });
+
+  const loadAcceptance = SqlSchema.findOneOption({
+    Request: RunIdRequest,
+    Result: AcceptanceRow,
+    execute: ({ runId }) =>
+      sql`SELECT run_id AS "runId", acceptance_json AS "acceptanceJson", decided_at AS "decidedAt"
+          FROM review_acceptances WHERE run_id = ${runId}`,
+  });
+
+  const findActiveWriter = SqlSchema.findOneOption({
+    Request: WorktreeRequest,
+    Result: LeaseRow,
+    execute: ({ worktreePath }) =>
+      sql`SELECT lease_id AS "leaseId", worktree_path AS "worktreePath", kind,
+                 holder_id AS "holderId", acquired_at AS "acquiredAt", heartbeat_at AS "heartbeatAt",
+                 heartbeat_token AS "heartbeatToken", released_at AS "releasedAt"
+          FROM review_leases
+          WHERE worktree_path = ${worktreePath} AND kind = 'writer' AND released_at IS NULL`,
+  });
+
+  const insertLease = SqlSchema.void({
+    Request: LeaseRequest,
+    execute: (row) =>
+      sql`INSERT INTO review_leases (lease_id, worktree_path, kind, holder_id, acquired_at, heartbeat_at, heartbeat_token, released_at)
+          VALUES (${row.leaseId}, ${row.worktreePath}, ${row.kind}, ${row.holderId}, ${row.acquiredAt}, ${row.heartbeatAt}, ${row.heartbeatToken}, ${row.releasedAt})`,
+  });
+
+  const findLeaseById = SqlSchema.findOneOption({
+    Request: LeaseIdRequest,
+    Result: LeaseRow,
+    execute: ({ leaseId }) =>
+      sql`SELECT lease_id AS "leaseId", worktree_path AS "worktreePath", kind,
+                 holder_id AS "holderId", acquired_at AS "acquiredAt", heartbeat_at AS "heartbeatAt",
+                 heartbeat_token AS "heartbeatToken", released_at AS "releasedAt"
+          FROM review_leases WHERE lease_id = ${leaseId}`,
+  });
+
+  const updateLeaseHeartbeat = SqlSchema.void({
+    Request: LeaseRequest,
+    execute: (row) =>
+      sql`UPDATE review_leases SET heartbeat_at = ${row.heartbeatAt} WHERE lease_id = ${row.leaseId}`,
+  });
+
+  const updateLeaseReleased = SqlSchema.void({
+    Request: LeaseRequest,
+    execute: (row) =>
+      sql`UPDATE review_leases SET released_at = ${row.releasedAt} WHERE lease_id = ${row.leaseId}`,
+  });
+
+  const listActiveLeases = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: LeaseRow,
+    execute: () =>
+      sql`SELECT lease_id AS "leaseId", worktree_path AS "worktreePath", kind,
+                 holder_id AS "holderId", acquired_at AS "acquiredAt", heartbeat_at AS "heartbeatAt",
+                 heartbeat_token AS "heartbeatToken", released_at AS "releasedAt"
+          FROM review_leases WHERE released_at IS NULL ORDER BY worktree_path ASC, lease_id ASC`,
+  });
+
+  const insertDispatch = SqlSchema.void({
+    Request: DispatchRequest,
+    execute: (row) =>
+      sql`INSERT INTO review_dispatches (run_id, step_id, plan_id, command_id, thread_id, worktree_path, provider_instance_id, provider_model_id, dispatched_at, lease_id, lease_heartbeat_token, outcome_status, outcome_detail, finished_at)
+          VALUES (${row.runId}, ${row.stepId}, ${row.planId}, ${row.commandId}, ${row.threadId}, ${row.worktreePath}, ${row.providerInstanceId}, ${row.providerModelId}, ${row.dispatchedAt}, ${row.leaseId}, ${row.leaseHeartbeatToken}, ${row.outcomeStatus}, ${row.outcomeDetail}, ${row.finishedAt})`,
+  });
+
+  const findDispatch = SqlSchema.findOneOption({
+    Request: DispatchKeyRequest,
+    Result: DispatchRow,
+    execute: ({ runId, stepId }) =>
+      sql`SELECT run_id AS "runId", step_id AS "stepId", plan_id AS "planId", command_id AS "commandId",
+                 thread_id AS "threadId", worktree_path AS "worktreePath",
+                 provider_instance_id AS "providerInstanceId", provider_model_id AS "providerModelId",
+                 dispatched_at AS "dispatchedAt", lease_id AS "leaseId",
+                 lease_heartbeat_token AS "leaseHeartbeatToken",
+                 outcome_status AS "outcomeStatus",
+                 outcome_detail AS "outcomeDetail", finished_at AS "finishedAt"
+          FROM review_dispatches WHERE run_id = ${runId} AND step_id = ${stepId}`,
+  });
+
+  const listDispatches = SqlSchema.findAll({
+    Request: RunIdRequest,
+    Result: DispatchRow,
+    execute: ({ runId }) =>
+      sql`SELECT run_id AS "runId", step_id AS "stepId", plan_id AS "planId", command_id AS "commandId",
+                 thread_id AS "threadId", worktree_path AS "worktreePath",
+                 provider_instance_id AS "providerInstanceId", provider_model_id AS "providerModelId",
+                 dispatched_at AS "dispatchedAt", lease_id AS "leaseId",
+                 lease_heartbeat_token AS "leaseHeartbeatToken",
+                 outcome_status AS "outcomeStatus",
+                 outcome_detail AS "outcomeDetail", finished_at AS "finishedAt"
+          FROM review_dispatches WHERE run_id = ${runId} ORDER BY step_id ASC`,
+  });
+
+  const listInFlightDispatches = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: DispatchRow,
+    execute: () =>
+      sql`SELECT run_id AS "runId", step_id AS "stepId", plan_id AS "planId", command_id AS "commandId",
+                 thread_id AS "threadId", worktree_path AS "worktreePath",
+                 provider_instance_id AS "providerInstanceId", provider_model_id AS "providerModelId",
+                 dispatched_at AS "dispatchedAt", lease_id AS "leaseId",
+                 lease_heartbeat_token AS "leaseHeartbeatToken",
+                 outcome_status AS "outcomeStatus",
+                 outcome_detail AS "outcomeDetail", finished_at AS "finishedAt"
+          FROM review_dispatches WHERE outcome_status IS NULL ORDER BY dispatched_at ASC`,
+  });
+
+  const markDispatchOutcome = SqlSchema.void({
+    Request: DispatchRequest,
+    execute: (row) =>
+      sql`UPDATE review_dispatches
+          SET outcome_status = ${row.outcomeStatus}, outcome_detail = ${row.outcomeDetail}, finished_at = ${row.finishedAt}
+          WHERE run_id = ${row.runId} AND step_id = ${row.stepId}`,
+  });
+
+  // One writer per canonical worktree path: the unique partial index is the
+  // durable backstop, and the pre-check returns a typed writer-held result.
+  const acquireWriter: ProductStoreShape["acquireWriter"] = (worktreePath, holderId, now) =>
+    Effect.gen(function* () {
+      const key = canonicalPath(worktreePath);
+      const held = yield* findActiveWriter({ worktreePath: key });
+      if (Option.isSome(held)) {
+        return {
+          ok: false,
+          error: { kind: "writer-held", worktreePath: key, holderId: held.value.holderId },
+        } as const;
+      }
+      const lease: WorktreeLease = {
+        leaseId: nextLeaseId(),
+        worktreePath: key,
+        kind: "writer",
+        holderId,
+        acquiredAt: now,
+        heartbeatAt: now,
+        heartbeatToken: nextLeaseId(),
+      };
+      yield* insertLease({ ...lease, releasedAt: null });
+      return { ok: true, lease } as const;
+    }).pipe(Effect.mapError(toSqlError("ProductStore.acquireWriter")));
+
+  const acquireReader: ProductStoreShape["acquireReader"] = (worktreePath, holderId, now) =>
+    Effect.gen(function* () {
+      const key = canonicalPath(worktreePath);
+      const held = yield* findActiveWriter({ worktreePath: key });
+      if (Option.isSome(held)) {
+        return {
+          ok: false,
+          error: { kind: "writer-held", worktreePath: key, holderId: held.value.holderId },
+        } as const;
+      }
+      const lease: WorktreeLease = {
+        leaseId: nextLeaseId(),
+        worktreePath: key,
+        kind: "reader",
+        holderId,
+        acquiredAt: now,
+        heartbeatAt: now,
+        heartbeatToken: nextLeaseId(),
+      };
+      yield* insertLease({ ...lease, releasedAt: null });
+      return { ok: true, lease } as const;
+    }).pipe(Effect.mapError(toSqlError("ProductStore.acquireReader")));
+
+  const heartbeat: ProductStoreShape["heartbeat"] = (leaseId, heartbeatToken, now) =>
+    Effect.gen(function* () {
+      const lease = yield* findLeaseById({ leaseId });
+      if (Option.isNone(lease) || lease.value.releasedAt !== null) {
+        return { ok: false, error: { kind: "unknown-lease", leaseId } } as const;
+      }
+      if (lease.value.heartbeatToken !== heartbeatToken) {
+        return { ok: false, error: { kind: "bad-heartbeat-token", leaseId } } as const;
+      }
+      yield* updateLeaseHeartbeat({ ...lease.value, heartbeatAt: now });
+      return { ok: true, lease: { ...toWorktreeLease(lease.value), heartbeatAt: now } } as const;
+    }).pipe(Effect.mapError(toSqlError("ProductStore.heartbeat")));
+
+  const release: ProductStoreShape["release"] = (leaseId, heartbeatToken, now) =>
+    Effect.gen(function* () {
+      const lease = yield* findLeaseById({ leaseId });
+      if (Option.isNone(lease) || lease.value.releasedAt !== null) {
+        return { ok: false, error: { kind: "unknown-lease", leaseId } } as const;
+      }
+      if (lease.value.heartbeatToken !== heartbeatToken) {
+        return { ok: false, error: { kind: "bad-heartbeat-token", leaseId } } as const;
+      }
+      yield* updateLeaseReleased({ ...lease.value, releasedAt: now });
+      return { ok: true, lease: toWorktreeLease({ ...lease.value, releasedAt: now }) } as const;
+    }).pipe(Effect.mapError(toSqlError("ProductStore.release")));
+
+  const recordDispatch: ProductStoreShape["recordDispatch"] = (record) =>
+    insertDispatch({
+      runId: record.runId,
+      stepId: record.stepId,
+      planId: record.planId,
+      commandId: record.commandId,
+      threadId: record.threadId,
+      worktreePath: record.worktreePath,
+      providerInstanceId: record.providerInstanceId,
+      providerModelId: record.providerModelId,
+      dispatchedAt: record.dispatchedAt,
+      leaseId: record.leaseId,
+      leaseHeartbeatToken: record.leaseHeartbeatToken,
+      outcomeStatus: record.outcomeStatus,
+      outcomeDetail: record.outcomeDetail ?? null,
+      finishedAt: record.finishedAt ?? null,
+    }).pipe(Effect.mapError(toStoreError("ProductStore.recordDispatch")));
+
+  const store: ProductStoreShape = {
+    savePlan: (plan) =>
+      savePlan({
+        planId: plan.planId,
+        planJson: plan,
+        approvalState: plan.approval.state,
+        createdAt: plan.createdAt,
+        updatedAt: plan.createdAt,
+      }).pipe(Effect.mapError(toStoreError("ProductStore.savePlan"))),
+    loadPlan: (planId) =>
+      loadPlan({ planId }).pipe(
+        Effect.map((row) => Option.map(row, (value) => value.planJson as StructuredPlan)),
+        Effect.mapError(toStoreError("ProductStore.loadPlan")),
+      ),
+    saveApproval: (planId, approval, now) =>
+      saveApproval({ planId, approvalJson: approval, decidedAt: now }).pipe(
+        Effect.mapError(toStoreError("ProductStore.saveApproval")),
+      ),
+    loadApproval: (planId) =>
+      loadApproval({ planId }).pipe(
+        Effect.map((row) => Option.map(row, (value) => value.approvalJson as PlanApproval)),
+        Effect.mapError(toStoreError("ProductStore.loadApproval")),
+      ),
+    saveCheckDefinition: (config, now) =>
+      saveCheckDefinition({
+        checkId: config.checkId,
+        definitionJson: config,
+        definitionHash: config.definitionHash,
+        createdAt: now,
+      }).pipe(Effect.mapError(toStoreError("ProductStore.saveCheckDefinition"))),
+    loadCheckDefinition: (checkId) =>
+      loadCheckDefinition({ checkId }).pipe(
+        Effect.map((row) => Option.map(row, (value) => value.definitionJson as TrustedCheckConfig)),
+        Effect.mapError(toStoreError("ProductStore.loadCheckDefinition")),
+      ),
+    listCheckDefinitions: () =>
+      listCheckDefinitions(undefined).pipe(
+        Effect.map((rows) => rows.map((row) => row.definitionJson as TrustedCheckConfig)),
+        Effect.mapError(toStoreError("ProductStore.listCheckDefinitions")),
+      ),
+    saveEvidence: (evidence) =>
+      saveEvidence({
+        evidenceId: evidence.evidenceId,
+        runId: evidence.runId,
+        evidenceJson: evidence,
+        capturedAt: evidence.capturedAt,
+      }).pipe(Effect.mapError(toStoreError("ProductStore.saveEvidence"))),
+    loadEvidenceByRun: (runId) =>
+      loadEvidenceByRun({ runId }).pipe(
+        Effect.map((rows) => rows.map((row) => row.evidenceJson as VerificationEvidence)),
+        Effect.mapError(toStoreError("ProductStore.loadEvidenceByRun")),
+      ),
+    saveAcceptance: (acceptance) =>
+      saveAcceptance({
+        runId: acceptance.runId,
+        acceptanceJson: acceptance,
+        decidedAt: acceptance.decidedAt,
+      }).pipe(Effect.mapError(toStoreError("ProductStore.saveAcceptance"))),
+    loadAcceptance: (runId) =>
+      loadAcceptance({ runId }).pipe(
+        Effect.map((row) => Option.map(row, (value) => value.acceptanceJson as HumanAcceptance)),
+        Effect.mapError(toStoreError("ProductStore.loadAcceptance")),
+      ),
+    acquireWriter,
+    acquireReader,
+    heartbeat,
+    release,
+    isWriterHeld: (worktreePath) =>
+      findActiveWriter({ worktreePath: canonicalPath(worktreePath) }).pipe(
+        Effect.map(Option.isSome),
+        Effect.mapError(toSqlError("ProductStore.isWriterHeld")),
+      ),
+    loadActiveLeases: () =>
+      listActiveLeases(undefined).pipe(
+        Effect.map((rows) => rows.map(toWorktreeLease)),
+        Effect.mapError(toSqlError("ProductStore.loadActiveLeases")),
+      ),
+    recordDispatch,
+    getDispatch: (runId, stepId) =>
+      findDispatch({ runId, stepId }).pipe(
+        Effect.map(Option.map(toDispatchRecord)),
+        Effect.mapError(toSqlError("ProductStore.getDispatch")),
+      ),
+    listDispatches: (runId) =>
+      listDispatches({ runId }).pipe(
+        Effect.map((rows) => rows.map(toDispatchRecord)),
+        Effect.mapError(toSqlError("ProductStore.listDispatches")),
+      ),
+    markDispatchOutcome: (runId, stepId, status, finishedAt, detail) =>
+      markDispatchOutcome({
+        runId,
+        stepId,
+        planId: "",
+        commandId: "",
+        threadId: "",
+        worktreePath: "",
+        providerInstanceId: "",
+        providerModelId: "",
+        dispatchedAt: "",
+        leaseId: "",
+        leaseHeartbeatToken: "",
+        outcomeStatus: status,
+        outcomeDetail: detail ?? null,
+        finishedAt,
+      }).pipe(Effect.mapError(toStoreError("ProductStore.markDispatchOutcome"))),
+    listInFlightDispatches: () =>
+      listInFlightDispatches(undefined).pipe(
+        Effect.map((rows) => rows.map(toDispatchRecord)),
+        Effect.mapError(toSqlError("ProductStore.listInFlightDispatches")),
+      ),
+  };
+
+  return store;
+});
+
+function nextLeaseId(): string {
+  return NodeCrypto.randomBytes(16).toString("hex");
+}
+
+export const ProductStoreLive = Layer.effect(ProductStore, makeProductStore);

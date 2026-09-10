@@ -1,0 +1,133 @@
+/**
+ * Durable product store: plans, approvals, check definitions, evidence, human
+ * decisions, worktree leases, and dispatch records, persisted in the T3 host's
+ * SQLite database.
+ *
+ * The store is authoritative for the product's durable state. Dispatch loads
+ * the stored approved plan, validates it, and acquires a durable canonical
+ * worktree lease before any provider model is touched.
+ */
+
+import * as Context from "effect/Context";
+import type * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import type {
+  HumanAcceptance,
+  LeaseError,
+  PlanApproval,
+  StructuredPlan,
+  TrustedCheckConfig,
+  VerificationEvidence,
+  WorktreeLease,
+} from "@review-workspace-next/product-domain";
+import type { ProductStoreFailure } from "./errors.ts";
+
+export interface DispatchRecord {
+  readonly runId: string;
+  readonly stepId: string;
+  readonly planId: string;
+  readonly commandId: string;
+  readonly threadId: string;
+  readonly worktreePath: string;
+  readonly providerInstanceId: string;
+  readonly providerModelId: string;
+  readonly dispatchedAt: string;
+  /** Writer lease held for this dispatch, so completion can release it. */
+  readonly leaseId: string;
+  readonly leaseHeartbeatToken: string;
+  readonly outcomeStatus: "dispatched" | "completed" | "failed" | null;
+  readonly outcomeDetail?: string | undefined;
+  readonly finishedAt?: string | undefined;
+}
+
+export type AcquireResult =
+  | { readonly ok: true; readonly lease: WorktreeLease }
+  | { readonly ok: false; readonly error: LeaseError };
+
+export interface ProductStoreShape {
+  readonly savePlan: (plan: StructuredPlan) => Effect.Effect<void, ProductStoreFailure>;
+  readonly loadPlan: (
+    planId: string,
+  ) => Effect.Effect<Option.Option<StructuredPlan>, ProductStoreFailure>;
+  readonly saveApproval: (
+    planId: string,
+    approval: PlanApproval,
+    now: string,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly loadApproval: (
+    planId: string,
+  ) => Effect.Effect<Option.Option<PlanApproval>, ProductStoreFailure>;
+  readonly saveCheckDefinition: (
+    config: TrustedCheckConfig,
+    now: string,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly loadCheckDefinition: (
+    checkId: string,
+  ) => Effect.Effect<Option.Option<TrustedCheckConfig>, ProductStoreFailure>;
+  readonly listCheckDefinitions: () => Effect.Effect<
+    ReadonlyArray<TrustedCheckConfig>,
+    ProductStoreFailure
+  >;
+  readonly saveEvidence: (
+    evidence: VerificationEvidence,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly loadEvidenceByRun: (
+    runId: string,
+  ) => Effect.Effect<ReadonlyArray<VerificationEvidence>, ProductStoreFailure>;
+  readonly saveAcceptance: (
+    acceptance: HumanAcceptance,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly loadAcceptance: (
+    runId: string,
+  ) => Effect.Effect<Option.Option<HumanAcceptance>, ProductStoreFailure>;
+
+  /** One writer per canonical worktree path, enforced by a unique index. */
+  readonly acquireWriter: (
+    worktreePath: string,
+    holderId: string,
+    now: string,
+  ) => Effect.Effect<AcquireResult, ProductStoreFailure>;
+  readonly acquireReader: (
+    worktreePath: string,
+    holderId: string,
+    now: string,
+  ) => Effect.Effect<AcquireResult, ProductStoreFailure>;
+  readonly heartbeat: (
+    leaseId: string,
+    heartbeatToken: string,
+    now: string,
+  ) => Effect.Effect<AcquireResult, ProductStoreFailure>;
+  readonly release: (
+    leaseId: string,
+    heartbeatToken: string,
+    now: string,
+  ) => Effect.Effect<AcquireResult, ProductStoreFailure>;
+  readonly isWriterHeld: (worktreePath: string) => Effect.Effect<boolean, ProductStoreFailure>;
+  readonly loadActiveLeases: () => Effect.Effect<ReadonlyArray<WorktreeLease>, ProductStoreFailure>;
+
+  /** Record a dispatch. Fails when the run/step is already dispatched. */
+  readonly recordDispatch: (record: DispatchRecord) => Effect.Effect<void, ProductStoreFailure>;
+  readonly getDispatch: (
+    runId: string,
+    stepId: string,
+  ) => Effect.Effect<Option.Option<DispatchRecord>, ProductStoreFailure>;
+  readonly listDispatches: (
+    runId: string,
+  ) => Effect.Effect<ReadonlyArray<DispatchRecord>, ProductStoreFailure>;
+  readonly markDispatchOutcome: (
+    runId: string,
+    stepId: string,
+    status: "completed" | "failed",
+    finishedAt: string,
+    detail?: string | undefined,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly listInFlightDispatches: () => Effect.Effect<
+    ReadonlyArray<DispatchRecord>,
+    ProductStoreFailure
+  >;
+}
+
+export class ProductStore extends Context.Service<ProductStore, ProductStoreShape>()(
+  "@review-workspace-next/product-store/ProductStore",
+) {}

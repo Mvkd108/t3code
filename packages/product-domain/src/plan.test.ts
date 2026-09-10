@@ -2,7 +2,14 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { StructuredPlan, PlanStep } from "./structuredPlan.ts";
 import type { ResolvedExecutionTarget } from "./executionTarget.ts";
-import { approve, requestApproval, reject, revise, isApproved } from "./planLifecycle.ts";
+import {
+  approve,
+  requestApproval,
+  reject,
+  revise,
+  isApproved,
+  applyApproval,
+} from "./planLifecycle.ts";
 import { validatePlan } from "./planValidation.ts";
 
 const target: ResolvedExecutionTarget = {
@@ -64,6 +71,38 @@ describe("plan lifecycle", () => {
         expect(approved.plan.approval.approvedBy).toBe("operator");
       }
     }
+  });
+
+  it("applyApproval drives a draft plan to approved through the state machine", () => {
+    const draft = plan();
+    const applied = applyApproval(
+      draft,
+      { state: "approved", approvedBy: "operator" },
+      "2026-09-07T00:00:01.000Z",
+    );
+    expect(applied.ok).toBe(true);
+    if (applied.ok) {
+      expect(applied.plan.approval.state).toBe("approved");
+      expect(applied.plan.approval.approvedBy).toBe("operator");
+    }
+  });
+
+  it("applyApproval rejects approving an already-approved plan", () => {
+    const requested = requestApproval(plan());
+    if (!requested.ok) throw new Error("expected approval request");
+    const approved = applyApproval(
+      requested.plan,
+      { state: "approved", approvedBy: "operator" },
+      "2026-09-07T00:00:01.000Z",
+    );
+    if (!approved.ok) throw new Error("expected approval");
+    const second = applyApproval(
+      approved.plan,
+      { state: "approved", approvedBy: "operator" },
+      "2026-09-07T00:00:02.000Z",
+    );
+    expect(second.ok).toBe(false);
+    if (!second.ok) expect(second.error.kind).toBe("already-approved");
   });
 
   it("approved plans are immutable", () => {

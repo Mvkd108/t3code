@@ -1,0 +1,189 @@
+/**
+ * Product HTTP surface: exercises the durable plan/approval/dispatch flow over
+ * real HTTP with the real store and a mocked authenticated operator.
+ *
+ * The surface is served with `ProductStoreLive` + `ProductDispatchLive` over
+ * the host SqlClient and `EnvironmentAuthenticatedAuth` replaced by a test
+ * middleware that always authenticates the operator with the required scopes.
+ * This proves the wire contract, the handlers, and the durable store end to
+ * end without booting the whole host.
+ */
+
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeHttp from "node:http";
+
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSessionId,
+  EnvironmentAuthenticatedAuth,
+  EnvironmentAuthenticatedPrincipal,
+} from "@t3tools/contracts";
+import * as Domain from "@review-workspace-next/product-domain";
+import { ProductDispatchLive, ProductStoreLive } from "@review-workspace-next/product-store";
+import { ProductHttpApi } from "@review-workspace-next/product-store/http";
+import { assert, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
+import * as HttpRouter from "effect/unstable/http/HttpRouter";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServer } from "effect/unstable/http";
+
+import { deriveServerPaths, ServerConfig } from "../src/config.ts";
+import { makeSqlitePersistenceLive } from "../src/persistence/Layers/Sqlite.ts";
+import { productHttpApiLayer } from "../src/product/http.ts";
+
+const OPERATOR_SCOPES = new Set([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
+
+/** Always-authenticated operator so the test focuses on the product surface. */
+const authenticatedAuthLayer = Layer.succeed(EnvironmentAuthenticatedAuth, (httpEffect) =>
+  Effect.provideService(EnvironmentAuthenticatedPrincipal, {
+    sessionId: AuthSessionId.make("session-product-http"),
+    subject: "operator",
+    method: "browser-session-cookie",
+    scopes: OPERATOR_SCOPES,
+  })(httpEffect),
+);
+
+const jsonPost = (url: string, payload: unknown) =>
+  HttpClient.execute(
+    HttpClientRequest.post(url).pipe(
+      HttpClientRequest.bodyText(JSON.stringify(payload), "application/json"),
+    ),
+  );
+
+it.live("runs the durable plan/approval/dispatch flow over the product HTTP surface", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+
+      const rootDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-product-http-",
+      });
+      const { stateDir, dbPath } = yield* deriveServerPaths(rootDir, undefined).pipe(
+        Effect.provideService(Path.Path, path),
+      );
+      yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+      const workspaceDir = path.join(rootDir, "workspace");
+      yield* fileSystem.makeDirectory(workspaceDir, { recursive: true });
+
+      const routesLayer = HttpApiBuilder.layer(ProductHttpApi).pipe(
+        Layer.provide(productHttpApiLayer),
+        Layer.provide(ProductDispatchLive),
+        Layer.provide(ProductStoreLive),
+        Layer.provide(authenticatedAuthLayer),
+      );
+      const appLayer = HttpRouter.serve(routesLayer, {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(
+        Layer.provideMerge(makeSqlitePersistenceLive(dbPath)),
+        Layer.provideMerge(
+          NodeHttpServer.layer(NodeHttp.createServer, {
+            host: "127.0.0.1",
+            port: 0,
+          }),
+        ),
+        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(ServerConfig.layerTest(workspaceDir, rootDir)),
+        Layer.provideMerge(FetchHttpClient.layer),
+      );
+
+      // 1. Save a plan via POST /api/product/plans.
+      const catalogue: Domain.ModelCatalogue = [
+        {
+          instanceId: "codex",
+          driver: "codex",
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          models: [
+            {
+              slug: "gpt-5-codex",
+              name: "GPT-5 Codex",
+              aliases: ["terra"],
+              available: true,
+            },
+          ],
+        },
+      ];
+      const planResult = Domain.planFromRequest(
+        { objective: "add a small feature", implementers: [{ model: "terra" }] },
+        catalogue,
+        "plan-http-1",
+        "2026-09-10T00:00:00.000Z",
+      );
+      assert.equal(planResult._tag, "Success");
+      if (planResult._tag !== "Success") throw new Error("expected a plan");
+      const plan = planResult.success;
+
+      return yield* Effect.gen(function* () {
+        const baseUrl = yield* Effect.gen(function* () {
+          const server = yield* HttpServer.HttpServer;
+          const address = server.address;
+          if (typeof address === "string" || !("port" in address)) {
+            assert.fail(`Expected TCP address, got ${address}`);
+          }
+          return `http://127.0.0.1:${address.port}`;
+        });
+
+        const saveResponse = yield* jsonPost(`${baseUrl}/api/product/plans`, plan);
+        assert.equal(saveResponse.status, 200);
+
+        // 2. Approve via POST /api/product/plans/:planId/approval.
+        const approveResponse = yield* jsonPost(
+          `${baseUrl}/api/product/plans/plan-http-1/approval`,
+          {
+            state: "approved",
+            approvedAt: "2026-09-10T00:00:00.000Z",
+            approvedBy: "operator",
+          },
+        );
+        assert.equal(approveResponse.status, 200);
+
+        // 3. Prepare dispatch via POST /api/product/dispatch/prepare.
+        const prepareResponse = yield* jsonPost(`${baseUrl}/api/product/dispatch/prepare`, {
+          planId: "plan-http-1",
+          stepId: "impl-0",
+          threadId: "thread-1",
+          commandId: "cmd-1",
+          now: "2026-09-10T00:00:00.000Z",
+          worktreePath: workspaceDir,
+          agentProfiles: ["implementer"],
+        });
+        assert.equal(prepareResponse.status, 200);
+        const prepared = (yield* prepareResponse.json) as {
+          readonly providerModelId: string;
+        };
+        assert.equal(prepared.providerModelId, "gpt-5-codex");
+
+        // 4. Duplicate-command over HTTP is refused with 409.
+        const duplicateResponse = yield* jsonPost(`${baseUrl}/api/product/dispatch/prepare`, {
+          planId: "plan-http-1",
+          stepId: "impl-0",
+          threadId: "thread-1",
+          commandId: "cmd-2",
+          now: "2026-09-10T00:00:00.000Z",
+          worktreePath: workspaceDir,
+          agentProfiles: ["implementer"],
+        });
+        assert.equal(duplicateResponse.status, 409);
+
+        // 5. Reconcile via GET /api/product/reconcile shows the in-flight dispatch.
+        const reconcileResponse = yield* HttpClient.get(`${baseUrl}/api/product/reconcile`);
+        assert.equal(reconcileResponse.status, 200);
+        const reconciled = (yield* reconcileResponse.json) as {
+          readonly inFlightDispatches: ReadonlyArray<{ readonly commandId: string }>;
+        };
+        assert.equal(reconciled.inFlightDispatches.length, 1);
+        assert.equal(reconciled.inFlightDispatches[0]!.commandId, "cmd-1");
+      }).pipe(Effect.provide(appLayer));
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
