@@ -38,6 +38,18 @@
     "./ProductRunLive": {
       "types": "./src/ProductRunLive.ts",
       "import": "./src/ProductRunLive.ts"
+    },
+    "./Coordinator": {
+      "types": "./src/Coordinator.ts",
+      "import": "./src/Coordinator.ts"
+    },
+    "./CoordinatorLive": {
+      "types": "./src/CoordinatorLive.ts",
+      "import": "./src/CoordinatorLive.ts"
+    },
+    "./coordinatorPrompt": {
+      "types": "./src/coordinatorPrompt.ts",
+      "import": "./src/coordinatorPrompt.ts"
     }
   },
   "scripts": {

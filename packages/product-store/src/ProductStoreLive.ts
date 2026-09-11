@@ -20,6 +20,8 @@ import * as Schema from "effect/Schema";
 import {
   applyApproval,
   canonicalPath,
+  type CoordinatorConversation,
+  type CoordinatorMessage,
   type HumanAcceptance,
   type PlanApproval,
   type StructuredPlan,
@@ -206,6 +208,46 @@ const RunEventRow = Schema.Struct({
   eventJson: Schema.fromJsonString(Schema.Unknown),
   occurredAt: Schema.String,
 });
+
+const ConversationRow = Schema.Struct({
+  conversationId: Schema.String,
+  projectId: Schema.String,
+  objective: Schema.String,
+  coordinatorInstanceId: Schema.String,
+  coordinatorModelId: Schema.String,
+  state: Schema.String,
+  activePlanId: Schema.NullOr(Schema.String),
+  activeProposalJson: Schema.NullOr(Schema.fromJsonString(Schema.Unknown)),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+
+const CoordinatorMessageRow = Schema.Struct({
+  messageId: Schema.String,
+  conversationId: Schema.String,
+  role: Schema.String,
+  content: Schema.String,
+  createdAt: Schema.String,
+});
+
+function toConversation(row: Schema.Schema.Type<typeof ConversationRow>): CoordinatorConversation {
+  return {
+    conversationId: row.conversationId,
+    projectId: row.projectId,
+    objective: row.objective,
+    coordinatorModel: {
+      providerInstanceId: row.coordinatorInstanceId,
+      providerModelId: row.coordinatorModelId,
+    },
+    state: row.state as CoordinatorConversation["state"],
+    ...(row.activePlanId !== null ? { activePlanId: row.activePlanId } : {}),
+    ...(row.activeProposalJson !== null
+      ? { activeProposal: row.activeProposalJson as CoordinatorConversation["activeProposal"] }
+      : {}),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
 
 function toRunRecord(row: Schema.Schema.Type<typeof RunRow>): ProductRunRecord {
   return {
@@ -558,6 +600,63 @@ const makeProductStore = Effect.gen(function* () {
           FROM review_run_events WHERE run_id = ${runId} ORDER BY occurred_at ASC, event_id ASC`,
   });
 
+  const insertConversation = SqlSchema.void({
+    Request: Schema.Struct({
+      conversationId: Schema.String,
+      projectId: Schema.String,
+      objective: Schema.String,
+      coordinatorInstanceId: Schema.String,
+      coordinatorModelId: Schema.String,
+      state: Schema.String,
+      activePlanId: Schema.NullOr(Schema.String),
+      activeProposalJson: Schema.NullOr(Schema.Unknown),
+      createdAt: Schema.String,
+      updatedAt: Schema.String,
+    }),
+    execute: (row) =>
+      sql`INSERT INTO review_coordinator_conversations (conversation_id, project_id, objective, coordinator_instance_id, coordinator_model_id, state, active_plan_id, active_proposal_json, created_at, updated_at)
+          VALUES (${row.conversationId}, ${row.projectId}, ${row.objective}, ${row.coordinatorInstanceId}, ${row.coordinatorModelId}, ${row.state}, ${row.activePlanId}, ${row.activeProposalJson}, ${row.createdAt}, ${row.updatedAt})
+          ON CONFLICT (conversation_id) DO UPDATE SET
+            state = excluded.state,
+            active_plan_id = excluded.active_plan_id,
+            active_proposal_json = excluded.active_proposal_json,
+            updated_at = excluded.updated_at`,
+  });
+
+  const findConversation = SqlSchema.findOneOption({
+    Request: Schema.Struct({ conversationId: Schema.String }),
+    Result: ConversationRow,
+    execute: ({ conversationId }) =>
+      sql`SELECT conversation_id AS "conversationId", project_id AS "projectId", objective,
+                 coordinator_instance_id AS "coordinatorInstanceId",
+                 coordinator_model_id AS "coordinatorModelId", state,
+                 active_plan_id AS "activePlanId", active_proposal_json AS "activeProposalJson",
+                 created_at AS "createdAt", updated_at AS "updatedAt"
+          FROM review_coordinator_conversations WHERE conversation_id = ${conversationId}`,
+  });
+
+  const insertCoordinatorMessage = SqlSchema.void({
+    Request: Schema.Struct({
+      messageId: Schema.String,
+      conversationId: Schema.String,
+      role: Schema.String,
+      content: Schema.String,
+      createdAt: Schema.String,
+    }),
+    execute: (row) =>
+      sql`INSERT INTO review_coordinator_messages (message_id, conversation_id, role, content, created_at)
+          VALUES (${row.messageId}, ${row.conversationId}, ${row.role}, ${row.content}, ${row.createdAt})
+          ON CONFLICT (message_id) DO NOTHING`,
+  });
+
+  const listCoordinatorMessages = SqlSchema.findAll({
+    Request: Schema.Struct({ conversationId: Schema.String }),
+    Result: CoordinatorMessageRow,
+    execute: ({ conversationId }) =>
+      sql`SELECT message_id AS "messageId", conversation_id AS "conversationId", role, content, created_at AS "createdAt"
+          FROM review_coordinator_messages WHERE conversation_id = ${conversationId} ORDER BY created_at ASC, message_id ASC`,
+  });
+
   const saveApprovalAtomic: ProductStoreShape["saveApprovalAtomic"] = (planId, approval, now) =>
     sql
       .withTransaction(
@@ -847,6 +946,46 @@ const makeProductStore = Effect.gen(function* () {
       listRunEvents({ runId }).pipe(
         Effect.map((rows) => rows.map((row) => row.eventJson as NormalizedEvent)),
         Effect.mapError(toStoreError("ProductStore.listRunEvents")),
+      ),
+    saveConversation: (conversation) =>
+      insertConversation({
+        conversationId: conversation.conversationId,
+        projectId: conversation.projectId,
+        objective: conversation.objective,
+        coordinatorInstanceId: conversation.coordinatorModel.providerInstanceId,
+        coordinatorModelId: conversation.coordinatorModel.providerModelId,
+        state: conversation.state,
+        activePlanId: conversation.activePlanId ?? null,
+        activeProposalJson:
+          conversation.activeProposal !== undefined ? json(conversation.activeProposal) : null,
+        createdAt: conversation.createdAt,
+        updatedAt: conversation.updatedAt,
+      }).pipe(Effect.mapError(toStoreError("ProductStore.saveConversation"))),
+    loadConversation: (conversationId) =>
+      findConversation({ conversationId }).pipe(
+        Effect.map(Option.map(toConversation)),
+        Effect.mapError(toStoreError("ProductStore.loadConversation")),
+      ),
+    appendCoordinatorMessage: (message) =>
+      insertCoordinatorMessage({
+        messageId: message.messageId,
+        conversationId: message.conversationId,
+        role: message.role,
+        content: message.content,
+        createdAt: message.createdAt,
+      }).pipe(Effect.mapError(toStoreError("ProductStore.appendCoordinatorMessage"))),
+    listCoordinatorMessages: (conversationId) =>
+      listCoordinatorMessages({ conversationId }).pipe(
+        Effect.map((rows) =>
+          rows.map((row): CoordinatorMessage => ({
+            messageId: row.messageId,
+            conversationId: row.conversationId,
+            role: row.role as CoordinatorMessage["role"],
+            content: row.content,
+            createdAt: row.createdAt,
+          })),
+        ),
+        Effect.mapError(toStoreError("ProductStore.listCoordinatorMessages")),
       ),
   };
 

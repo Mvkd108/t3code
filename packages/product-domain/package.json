@@ -43,6 +43,14 @@
       "types": "./src/planFingerprint.ts",
       "import": "./src/planFingerprint.ts"
     },
+    "./coordinatorProposal": {
+      "types": "./src/coordinatorProposal.ts",
+      "import": "./src/coordinatorProposal.ts"
+    },
+    "./coordinatorConversation": {
+      "types": "./src/coordinatorConversation.ts",
+      "import": "./src/coordinatorConversation.ts"
+    },
     "./fingerprint": {
       "types": "./src/fingerprint.ts",
       "import": "./src/fingerprint.ts"
@@ -73,6 +81,7 @@
     "effect": "catalog:"
   },
   "devDependencies": {
+    "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
     "vite-plus": "catalog:"
   }

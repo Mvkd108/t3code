@@ -46,6 +46,8 @@ export interface PlanStep {
   readonly parallelGroup?: string | undefined;
   readonly requestedPermissions: ReadonlyArray<PermissionRequest>;
   readonly risks: ReadonlyArray<RiskNote>;
+  /** Server-owned trusted check definition ids required for this step. */
+  readonly requiredChecks?: ReadonlyArray<string> | undefined;
 }
 
 export interface StructuredPlan {

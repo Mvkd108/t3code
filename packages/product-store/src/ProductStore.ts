@@ -13,6 +13,8 @@ import type * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import type {
+  CoordinatorConversation,
+  CoordinatorMessage,
   HumanAcceptance,
   LeaseError,
   PlanApproval,
@@ -201,6 +203,19 @@ export interface ProductStoreShape {
   readonly listRunEvents: (
     runId: string,
   ) => Effect.Effect<ReadonlyArray<NormalizedEvent>, ProductStoreFailure>;
+
+  readonly saveConversation: (
+    conversation: CoordinatorConversation,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly loadConversation: (
+    conversationId: string,
+  ) => Effect.Effect<Option.Option<CoordinatorConversation>, ProductStoreFailure>;
+  readonly appendCoordinatorMessage: (
+    message: CoordinatorMessage,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly listCoordinatorMessages: (
+    conversationId: string,
+  ) => Effect.Effect<ReadonlyArray<CoordinatorMessage>, ProductStoreFailure>;
 }
 
 export class ProductStore extends Context.Service<ProductStore, ProductStoreShape>()(

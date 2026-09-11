@@ -7,6 +7,8 @@ export * from "./structuredPlan.ts";
 export * from "./planLifecycle.ts";
 export * from "./planValidation.ts";
 export * from "./planFingerprint.ts";
+export * from "./coordinatorProposal.ts";
+export * from "./coordinatorConversation.ts";
 export * from "./fingerprint.ts";
 export * from "./trustedCheck.ts";
 export * from "./runTrustedCheck.ts";
