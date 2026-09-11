@@ -464,6 +464,9 @@ export const CoordinatorConversationWire = Schema.Struct({
   coordinatorModel: CoordinatorModelSelectionWire,
   state: Schema.String,
   activePlanId: Schema.optional(Schema.String),
+  coordinatorSessionId: Schema.optional(Schema.String),
+  pendingPermissionRequestId: Schema.optional(Schema.String),
+  pendingQuestionRequestId: Schema.optional(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
