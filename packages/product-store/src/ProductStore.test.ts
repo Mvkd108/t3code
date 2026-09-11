@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
@@ -16,6 +17,7 @@ import type {
   TrustedCheckConfig,
   VerificationEvidence,
 } from "@review-workspace-next/product-domain";
+import { canonicalPath } from "@review-workspace-next/product-domain";
 
 import { ProductStore } from "./ProductStore.ts";
 import { ProductStoreLive } from "./ProductStoreLive.ts";
@@ -129,6 +131,30 @@ it.layer(ProductStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()
       }),
     );
 
+    it.effect("an approved plan cannot be overwritten by a different revision", () =>
+      Effect.gen(function* () {
+        const store = yield* ProductStore;
+        const plan = approvedPlan("plan-immutable");
+        yield* store.savePlan(plan);
+        const mutated = {
+          ...plan,
+          objective: "a different objective after approval",
+        } satisfies StructuredPlan;
+        const outcome = yield* Effect.exit(store.savePlan(mutated));
+        assert.equal(Exit.isFailure(outcome), true);
+        // The stored plan is unchanged.
+        const loaded = yield* store.loadPlan("plan-immutable");
+        assert.equal(Option.isSome(loaded), true);
+        if (Option.isSome(loaded)) {
+          assert.equal(loaded.value.objective, "add a small feature");
+          assert.equal(loaded.value.approval.state, "approved");
+        }
+        // Re-saving the identical approved plan is idempotent.
+        const replay = yield* Effect.exit(store.savePlan(plan));
+        assert.equal(Exit.isSuccess(replay), true);
+      }),
+    );
+
     it.effect("persists and reloads evidence and acceptances", () =>
       Effect.gen(function* () {
         const store = yield* ProductStore;
@@ -140,6 +166,32 @@ it.layer(ProductStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()
         const acceptanceRow = yield* store.loadAcceptance("run-1");
         assert.equal(Option.isSome(acceptanceRow), true);
         if (Option.isSome(acceptanceRow)) assert.equal(acceptanceRow.value.accepted, true);
+      }),
+    );
+
+    it.effect("latest evidence is the most recent capture even when captured_at ties", () =>
+      Effect.gen(function* () {
+        const store = yield* ProductStore;
+        // Two captures with identical captured_at but different fingerprints. The
+        // fingerprint slice is part of the evidence id, so ordering must follow
+        // insertion order (rowid), never the evidence id.
+        const first = {
+          ...evidence("run-ev-order"),
+          evidenceId: "ev-run-ev-order-z",
+          diffFingerprint: "a".repeat(64),
+        };
+        const second = {
+          ...evidence("run-ev-order"),
+          evidenceId: "ev-run-ev-order-a",
+          diffFingerprint: "b".repeat(64),
+        };
+        yield* store.saveEvidence(first);
+        yield* store.saveEvidence(second);
+        const rows = yield* store.loadEvidenceByRun("run-ev-order");
+        assert.equal(rows.length, 2);
+        assert.equal(rows[0]?.diffFingerprint, "a".repeat(64));
+        assert.equal(rows[1]?.diffFingerprint, "b".repeat(64));
+        assert.equal(rows.at(-1)?.diffFingerprint, "b".repeat(64));
       }),
     );
 
@@ -301,6 +353,52 @@ it.effect("replays stored state from a fresh store instance on the same file", (
           layerB,
         ),
       );
+    }),
+  ),
+);
+
+it.effect("two writers contending for one canonical worktree yield one typed writer-held", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "product-lease-"));
+      const dbPath = NodePath.join(dir, "state.sqlite");
+      const layerA = ProductStoreLive.pipe(
+        Layer.provideMerge(NodeSqliteClient.layer({ filename: dbPath })),
+      );
+      const layerB = ProductStoreLive.pipe(
+        Layer.provideMerge(NodeSqliteClient.layer({ filename: dbPath })),
+      );
+
+      const acquireA = Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          return yield* store.acquireWriter("C:/repo/worktree", "writer-a", NOW);
+        }),
+        layerA,
+      );
+      const acquireB = Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          return yield* store.acquireWriter("C:/repo/worktree", "writer-b", NOW);
+        }),
+        layerB,
+      );
+
+      const [resultA, resultB] = yield* Effect.all([acquireA, acquireB], {
+        concurrency: "unbounded",
+      });
+      const results = [resultA, resultB];
+      assert.equal(results.filter((result) => result.ok === true).length, 1);
+      const writerHeld = results.filter(
+        (
+          result,
+        ): result is {
+          ok: false;
+          error: { kind: "writer-held"; worktreePath: string; holderId: string };
+        } => result.ok === false && result.error.kind === "writer-held",
+      );
+      assert.equal(writerHeld.length, 1);
+      assert.equal(writerHeld[0]?.error.worktreePath, canonicalPath("C:/repo/worktree"));
     }),
   ),
 );

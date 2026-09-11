@@ -844,11 +844,18 @@ it.effect("rejected and stale plans cannot dispatch", () =>
         }),
       );
       assert.equal(failureKind(rejected), "unapproved");
+      // Stale approval: the stored plan is immutable, so a mismatched
+      // fingerprint can only arrive through an approval that was captured
+      // against a different revision. Simulate that by saving an approved
+      // plan with an approval record bound to a different fingerprint.
       const { plan: stale, approvalRecord } = approvedPlan({ planId: "plan-stale" });
       yield* store.savePlan(stale);
       yield* store.saveApproval(stale.planId, approvalRecord, NOW);
-      const edited: Domain.StructuredPlan = { ...stale, objective: "edited after review" };
-      yield* store.savePlan(edited);
+      const staleApproval: Domain.PlanApproval = {
+        ...approvalRecord,
+        planFingerprint: "a".repeat(64),
+      };
+      yield* store.saveApproval(stale.planId, staleApproval, NOW);
       const staleOutcome = yield* Effect.exit(
         run.startRun({
           planId: "plan-stale",

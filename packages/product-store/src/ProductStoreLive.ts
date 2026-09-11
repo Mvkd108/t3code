@@ -12,6 +12,7 @@ import * as NodeCrypto from "node:crypto";
 
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
+import { isSqlError, UniqueViolation } from "effect/unstable/sql/SqlError";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -20,6 +21,7 @@ import * as Schema from "effect/Schema";
 import {
   applyApproval,
   canonicalPath,
+  computePlanFingerprint,
   type CoordinatorConversation,
   type CoordinatorMessage,
   type HumanAcceptance,
@@ -48,6 +50,11 @@ const toStoreError = (operation: string) => (cause: unknown) =>
   Schema.isSchemaError(cause)
     ? ProductStoreDecodeError.fromSchemaError(operation, cause)
     : new ProductStoreError({ operation, cause });
+
+const isUniqueViolationSchema = Schema.is(UniqueViolation);
+
+const isUniqueViolation = (cause: unknown): boolean =>
+  isSqlError(cause) && isUniqueViolationSchema(cause.reason);
 
 const json = (value: unknown) => JSON.stringify(value);
 
@@ -389,7 +396,7 @@ const makeProductStore = Effect.gen(function* () {
     execute: ({ runId }) =>
       sql`SELECT evidence_id AS "evidenceId", run_id AS "runId", evidence_json AS "evidenceJson",
                  captured_at AS "capturedAt"
-          FROM review_evidence WHERE run_id = ${runId} ORDER BY captured_at ASC, evidence_id ASC`,
+          FROM review_evidence WHERE run_id = ${runId} ORDER BY captured_at ASC, rowid ASC`,
   });
 
   const saveAcceptance = SqlSchema.void({
@@ -734,8 +741,12 @@ const makeProductStore = Effect.gen(function* () {
 
   // One writer per canonical worktree path: the unique partial index is the
   // durable backstop, and the pre-check returns a typed writer-held result.
-  const acquireWriter: ProductStoreShape["acquireWriter"] = (worktreePath, holderId, now) =>
-    Effect.gen(function* () {
+  // A concurrent insert that races past the pre-check surfaces a unique
+  // violation; retry the pre-check once so the loser returns the typed result
+  // instead of a generic store error (and a winner that already released the
+  // lease lets the retry succeed).
+  const acquireWriter: ProductStoreShape["acquireWriter"] = (worktreePath, holderId, now) => {
+    const attempt = Effect.gen(function* () {
       const key = canonicalPath(worktreePath);
       const held = yield* findActiveWriter({ worktreePath: key });
       if (Option.isSome(held)) {
@@ -755,10 +766,15 @@ const makeProductStore = Effect.gen(function* () {
       };
       yield* insertLease({ ...lease, releasedAt: null });
       return { ok: true, lease } as const;
-    }).pipe(Effect.mapError(toSqlError("ProductStore.acquireWriter")));
+    });
+    return attempt.pipe(
+      Effect.catchIf(isUniqueViolation, () => attempt),
+      Effect.mapError(toSqlError("ProductStore.acquireWriter")),
+    );
+  };
 
-  const acquireReader: ProductStoreShape["acquireReader"] = (worktreePath, holderId, now) =>
-    Effect.gen(function* () {
+  const acquireReader: ProductStoreShape["acquireReader"] = (worktreePath, holderId, now) => {
+    const attempt = Effect.gen(function* () {
       const key = canonicalPath(worktreePath);
       const held = yield* findActiveWriter({ worktreePath: key });
       if (Option.isSome(held)) {
@@ -778,7 +794,12 @@ const makeProductStore = Effect.gen(function* () {
       };
       yield* insertLease({ ...lease, releasedAt: null });
       return { ok: true, lease } as const;
-    }).pipe(Effect.mapError(toSqlError("ProductStore.acquireReader")));
+    });
+    return attempt.pipe(
+      Effect.catchIf(isUniqueViolation, () => attempt),
+      Effect.mapError(toSqlError("ProductStore.acquireReader")),
+    );
+  };
 
   const heartbeat: ProductStoreShape["heartbeat"] = (leaseId, heartbeatToken, now) =>
     Effect.gen(function* () {
@@ -826,12 +847,33 @@ const makeProductStore = Effect.gen(function* () {
 
   const store: ProductStoreShape = {
     savePlan: (plan) =>
-      savePlan({
-        planId: plan.planId,
-        planJson: plan,
-        approvalState: plan.approval.state,
-        createdAt: plan.createdAt,
-        updatedAt: plan.createdAt,
+      Effect.gen(function* () {
+        // An approved plan is immutable at rest: refusing the overwrite here
+        // keeps the stored plan identical to what the operator reviewed. The
+        // execution gate additionally refuses a stale approval via the
+        // fingerprint, but no path may silently replace an approved plan.
+        const existing = yield* loadPlan({ planId: plan.planId });
+        if (Option.isSome(existing)) {
+          const stored = existing.value.planJson as StructuredPlan;
+          if (
+            stored.approval.state === "approved" &&
+            computePlanFingerprint(stored) !== computePlanFingerprint(plan)
+          ) {
+            return yield* Effect.fail(
+              new ProductStoreError({
+                operation: "ProductStore.savePlan",
+                detail: `plan ${plan.planId} is approved and immutable`,
+              }),
+            );
+          }
+        }
+        yield* savePlan({
+          planId: plan.planId,
+          planJson: plan,
+          approvalState: plan.approval.state,
+          createdAt: plan.createdAt,
+          updatedAt: plan.createdAt,
+        });
       }).pipe(Effect.mapError(toStoreError("ProductStore.savePlan"))),
     loadPlan: (planId) =>
       loadPlan({ planId }).pipe(
