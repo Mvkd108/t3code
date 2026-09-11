@@ -9,6 +9,72 @@
 
 import type { PlanStep, StructuredPlan } from "./structuredPlan.ts";
 import type { ResolvedExecutionTarget } from "./executionTarget.ts";
+import type { ProviderCatalogue } from "@review-workspace-next/harness";
+
+export type TargetCatalogueError =
+  | {
+      readonly kind: "target-unknown-provider";
+      readonly providerInstanceId: string;
+      readonly stepId: string;
+    }
+  | {
+      readonly kind: "target-unknown-model";
+      readonly providerInstanceId: string;
+      readonly providerModelId: string;
+      readonly stepId: string;
+    }
+  | {
+      readonly kind: "target-model-unavailable";
+      readonly providerInstanceId: string;
+      readonly providerModelId: string;
+      readonly stepId: string;
+    };
+
+/**
+ * Confirm every step's pinned execution target still exists in the current
+ * server catalogue. The catalogue is server-derived (harness discovery), so a
+ * forged client claim can never satisfy this check and a catalogue change can
+ * never silently substitute a different target.
+ */
+export function validatePlanTargetsAgainstCatalogue(
+  plan: StructuredPlan,
+  catalogue: ProviderCatalogue,
+): ReadonlyArray<TargetCatalogueError> {
+  const errors: Array<TargetCatalogueError> = [];
+  for (const step of plan.steps) {
+    const target = step.target;
+    const provider = catalogue.find(
+      (candidate) => candidate.instanceId === target.providerInstanceId,
+    );
+    if (!provider) {
+      errors.push({
+        kind: "target-unknown-provider",
+        providerInstanceId: target.providerInstanceId,
+        stepId: step.id,
+      });
+      continue;
+    }
+    const model = provider.models.find((candidate) => candidate.slug === target.providerModelId);
+    if (!model) {
+      errors.push({
+        kind: "target-unknown-model",
+        providerInstanceId: target.providerInstanceId,
+        providerModelId: target.providerModelId,
+        stepId: step.id,
+      });
+      continue;
+    }
+    if (!model.available) {
+      errors.push({
+        kind: "target-model-unavailable",
+        providerInstanceId: target.providerInstanceId,
+        providerModelId: target.providerModelId,
+        stepId: step.id,
+      });
+    }
+  }
+  return errors;
+}
 
 export type ValidationError =
   | { readonly kind: "no-steps" }
