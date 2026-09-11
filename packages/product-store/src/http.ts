@@ -334,6 +334,24 @@ export const RunSummaryWire = Schema.Struct({
   events: Schema.Array(NormalizedEventWire),
 });
 
+export const StepPipelineStatusWire = Schema.Struct({
+  stepId: Schema.String,
+  state: Schema.String,
+  runState: Schema.optional(Schema.String),
+  dependencies: Schema.Array(Schema.String),
+  worktreePath: Schema.optional(Schema.String),
+  errorDetail: Schema.optional(Schema.String),
+});
+
+export const PipelineStatusWire = Schema.Struct({
+  planId: Schema.String,
+  state: Schema.String,
+  approvalState: Schema.String,
+  startedAt: Schema.optional(Schema.String),
+  terminalAt: Schema.optional(Schema.String),
+  steps: Schema.Array(StepPipelineStatusWire),
+});
+
 export const StartRunRequestWire = Schema.Struct({
   planId: Schema.String,
   stepId: Schema.String,
@@ -713,6 +731,27 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
       params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
       payload: ReviewFindingWire,
       success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("startPipeline", "/api/product/plans/:planId/start", {
+      params: Schema.Struct({ planId: Schema.String }),
+      success: PipelineStatusWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("getPipeline", "/api/product/plans/:planId/pipeline", {
+      params: Schema.Struct({ planId: Schema.String }),
+      success: Schema.Option(PipelineStatusWire),
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("cancelPipeline", "/api/product/plans/:planId/cancel", {
+      params: Schema.Struct({ planId: Schema.String }),
+      success: PipelineStatusWire,
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}

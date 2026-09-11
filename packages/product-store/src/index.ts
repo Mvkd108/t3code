@@ -10,3 +10,5 @@ export * from "./Coordinator.ts";
 export * from "./CoordinatorLive.ts";
 export * from "./coordinatorPrompt.ts";
 export * from "./RunEventConsumer.ts";
+export * from "./PipelineScheduler.ts";
+export * from "./PipelineSchedulerLive.ts";

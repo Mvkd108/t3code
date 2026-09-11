@@ -198,6 +198,9 @@ export interface ProductStoreShape {
     runId: string,
     stepId: string,
   ) => Effect.Effect<Option.Option<ProductRunRecord>, ProductStoreFailure>;
+  readonly listRunsByPlan: (
+    planId: string,
+  ) => Effect.Effect<ReadonlyArray<ProductRunRecord>, ProductStoreFailure>;
   readonly listInFlightRuns: () => Effect.Effect<
     ReadonlyArray<ProductRunRecord>,
     ProductStoreFailure
@@ -209,6 +212,21 @@ export interface ProductStoreShape {
   readonly listRunEvents: (
     runId: string,
   ) => Effect.Effect<ReadonlyArray<NormalizedEvent>, ProductStoreFailure>;
+
+  /** Persist the approved-plan pipeline lifecycle state. */
+  readonly setPipelineState: (
+    planId: string,
+    state: "planned" | "running" | "complete" | "failed" | "cancelled",
+    now: string,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly loadPipelineState: (planId: string) => Effect.Effect<
+    Option.Option<{
+      readonly state: "planned" | "running" | "complete" | "failed" | "cancelled";
+      readonly startedAt?: string | undefined;
+      readonly terminalAt?: string | undefined;
+    }>,
+    ProductStoreFailure
+  >;
 
   readonly saveConversation: (
     conversation: CoordinatorConversation,
@@ -224,6 +242,8 @@ export interface ProductStoreShape {
   ) => Effect.Effect<ReadonlyArray<CoordinatorMessage>, ProductStoreFailure>;
   /** Bounded previous-plan summaries for the coordinator context. */
   readonly listPlanSummaries: () => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
+  /** All persisted plan ids, for the pipeline scheduler's background scan. */
+  readonly listPlanIds: () => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
   /** Bounded previous-run summaries for the coordinator context. */
   readonly listRunSummaries: () => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
 }

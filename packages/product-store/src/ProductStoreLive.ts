@@ -587,6 +587,54 @@ const makeProductStore = Effect.gen(function* () {
           ORDER BY created_at ASC`,
   });
 
+  const listRunsByPlan = SqlSchema.findAll({
+    Request: Schema.Struct({ planId: Schema.String }),
+    Result: RunRow,
+    execute: ({ planId }) =>
+      sql`SELECT run_id AS "runId", plan_id AS "planId", step_id AS "stepId",
+                 plan_fingerprint AS "planFingerprint", command_id AS "commandId",
+                 project_id AS "projectId", harness_session_id AS "harnessSessionId",
+                 worktree_path AS "worktreePath",
+                 provider_instance_id AS "providerInstanceId", provider_model_id AS "providerModelId",
+                 message, state, created_at AS "createdAt", updated_at AS "updatedAt",
+                 terminal_at AS "terminalAt", error_detail AS "errorDetail"
+          FROM review_runs WHERE plan_id = ${planId} ORDER BY created_at ASC`,
+  });
+
+  const PipelineStateRow = Schema.Struct({
+    pipelineState: Schema.NullOr(Schema.String),
+    pipelineStartedAt: Schema.NullOr(Schema.String),
+    pipelineTerminalAt: Schema.NullOr(Schema.String),
+  });
+
+  const loadPipelineState = SqlSchema.findOneOption({
+    Request: Schema.Struct({ planId: Schema.String }),
+    Result: PipelineStateRow,
+    execute: ({ planId }) =>
+      sql`SELECT pipeline_state AS "pipelineState",
+                 pipeline_started_at AS "pipelineStartedAt",
+                 pipeline_terminal_at AS "pipelineTerminalAt"
+          FROM review_plans WHERE plan_id = ${planId}`,
+  });
+
+  const setPipelineState = SqlSchema.void({
+    Request: Schema.Struct({
+      planId: Schema.String,
+      pipelineState: Schema.String,
+      pipelineStartedAt: Schema.NullOr(Schema.String),
+      pipelineTerminalAt: Schema.NullOr(Schema.String),
+    }),
+    execute: (row) =>
+      sql`UPDATE review_plans SET
+            pipeline_state = ${row.pipelineState},
+            pipeline_started_at = COALESCE(pipeline_started_at, ${row.pipelineStartedAt}),
+            pipeline_terminal_at = CASE
+              WHEN ${row.pipelineTerminalAt} IS NOT NULL THEN ${row.pipelineTerminalAt}
+              ELSE pipeline_terminal_at
+            END
+          WHERE plan_id = ${row.planId}`,
+  });
+
   const insertRunEvent = SqlSchema.void({
     Request: Schema.Struct({
       eventId: Schema.String,
@@ -685,6 +733,12 @@ const makeProductStore = Effect.gen(function* () {
     execute: () =>
       sql`SELECT plan_id AS "planId", objective, approval_state AS "approvalState"
           FROM review_plans ORDER BY created_at DESC LIMIT 20`,
+  });
+
+  const listPlanIds = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ planId: Schema.String }),
+    execute: () => sql`SELECT plan_id AS "planId" FROM review_plans`,
   });
 
   const listRunSummaries = SqlSchema.findAll({
@@ -1036,6 +1090,35 @@ const makeProductStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map(toRunRecord)),
         Effect.mapError(toStoreError("ProductStore.listInFlightRuns")),
       ),
+    listRunsByPlan: (planId) =>
+      listRunsByPlan({ planId }).pipe(
+        Effect.map((rows) => rows.map(toRunRecord)),
+        Effect.mapError(toStoreError("ProductStore.listRunsByPlan")),
+      ),
+    setPipelineState: (planId, state, now) =>
+      setPipelineState({
+        planId,
+        pipelineState: state,
+        pipelineStartedAt: state === "planned" || state === "running" ? now : null,
+        pipelineTerminalAt:
+          state === "complete" || state === "failed" || state === "cancelled" ? now : null,
+      }).pipe(Effect.mapError(toStoreError("ProductStore.setPipelineState"))),
+    loadPipelineState: (planId) =>
+      loadPipelineState({ planId }).pipe(
+        Effect.map((row) =>
+          Option.map(row, (value) => ({
+            state: value.pipelineState as
+              | "planned"
+              | "running"
+              | "complete"
+              | "failed"
+              | "cancelled",
+            ...(value.pipelineStartedAt !== null ? { startedAt: value.pipelineStartedAt } : {}),
+            ...(value.pipelineTerminalAt !== null ? { terminalAt: value.pipelineTerminalAt } : {}),
+          })),
+        ),
+        Effect.mapError(toStoreError("ProductStore.loadPipelineState")),
+      ),
     saveRunEvent: (runId, event) =>
       insertRunEvent({
         eventId: event.id,
@@ -1094,6 +1177,11 @@ const makeProductStore = Effect.gen(function* () {
           rows.map((row) => `${row.planId} (${row.approvalState}): ${row.objective}`),
         ),
         Effect.mapError(toStoreError("ProductStore.listPlanSummaries")),
+      ),
+    listPlanIds: () =>
+      listPlanIds(undefined).pipe(
+        Effect.map((rows) => rows.map((row) => row.planId)),
+        Effect.mapError(toStoreError("ProductStore.listPlanIds")),
       ),
     listRunSummaries: () =>
       listRunSummaries(undefined).pipe(

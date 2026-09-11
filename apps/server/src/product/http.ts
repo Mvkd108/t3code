@@ -17,6 +17,7 @@ import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
 import { annotateEnvironmentRequest, requireEnvironmentScope } from "../auth/http.ts";
 import {
   Coordinator,
+  PipelineScheduler,
   ProductDispatch,
   ProductRun,
   ProductStore,
@@ -167,6 +168,19 @@ const failApproval = (error: unknown): Effect.Effect<never, ProductHttpFailure> 
   return failInternal("product.saveApproval", error);
 };
 
+const failScheduler = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
+  if (typeof error === "object" && error !== null && "kind" in error) {
+    const kind = (error as { kind: unknown }).kind;
+    if (kind === "unknown-plan") {
+      return Effect.fail(notFound("plan"));
+    }
+    if (kind === "unapproved") {
+      return Effect.fail(validation("the plan is not approved"));
+    }
+  }
+  return failInternal("product.scheduler", error);
+};
+
 export const productHttpApiLayer = HttpApiBuilder.group(
   ProductHttpApi,
   "product",
@@ -177,6 +191,7 @@ export const productHttpApiLayer = HttpApiBuilder.group(
     const harness = yield* Harness;
     const verification = yield* Verification;
     const coordinator = yield* Coordinator;
+    const scheduler = yield* PipelineScheduler;
 
     return handlers
       .handle(
@@ -310,6 +325,15 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           yield* store
             .saveApprovalAtomic(args.params.planId, approval, now)
             .pipe(Effect.catch((error) => failApproval(error)));
+          // One approval launches the complete approved pipeline: dependency-free
+          // steps are dispatched immediately; the scheduler daemon advances the
+          // rest. This is fire-and-forget per step but never duplicates a step,
+          // because dispatch intent is durable and a run record blocks re-dispatch.
+          if (approval.state === "approved") {
+            yield* scheduler
+              .startPipeline(args.params.planId, now)
+              .pipe(Effect.catch(() => Effect.void));
+          }
         }),
       )
       .handle(
@@ -592,6 +616,38 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           yield* store
             .appendReviewFinding(args.params.planId, args.payload as ReviewFinding)
             .pipe(Effect.catch((cause) => failInternal("product.addReviewFinding", cause)));
+        }),
+      )
+      .handle(
+        "startPipeline",
+        Effect.fn("product.startPipeline")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          return yield* scheduler
+            .startPipeline(args.params.planId, now)
+            .pipe(Effect.catch((error) => failScheduler(error)));
+        }),
+      )
+      .handle(
+        "getPipeline",
+        Effect.fn("product.getPipeline")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          return yield* scheduler
+            .getPipeline(args.params.planId)
+            .pipe(Effect.catch((cause) => failInternal("product.getPipeline", cause)));
+        }),
+      )
+      .handle(
+        "cancelPipeline",
+        Effect.fn("product.cancelPipeline")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          return yield* scheduler
+            .cancelPipeline(args.params.planId, now)
+            .pipe(Effect.catch((error) => failScheduler(error)));
         }),
       );
   }),

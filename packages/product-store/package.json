@@ -54,6 +54,14 @@
     "./RunEventConsumer": {
       "types": "./src/RunEventConsumer.ts",
       "import": "./src/RunEventConsumer.ts"
+    },
+    "./PipelineScheduler": {
+      "types": "./src/PipelineScheduler.ts",
+      "import": "./src/PipelineScheduler.ts"
+    },
+    "./PipelineSchedulerLive": {
+      "types": "./src/PipelineSchedulerLive.ts",
+      "import": "./src/PipelineSchedulerLive.ts"
     }
   },
   "scripts": {

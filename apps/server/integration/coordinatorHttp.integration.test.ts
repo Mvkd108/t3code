@@ -30,6 +30,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServer } from "effe
 import {
   CoordinatorContextSupplier,
   CoordinatorLive,
+  PipelineSchedulerLive,
   ProductDispatchLive,
   ProductRunLive,
   ProductStoreLive,
@@ -147,6 +148,14 @@ it.live("the coordinator produces a draft plan over HTTP, and self-approval is r
           ),
         ),
         Layer.provide(HarnessLayer),
+        Layer.provide(
+          PipelineSchedulerLive.pipe(
+            Layer.provide(ProductRunLive),
+            Layer.provide(ProductStoreLive),
+            Layer.provide(HarnessLayer),
+            Layer.provide(NodeSqliteClient.layerMemory()),
+          ),
+        ),
         Layer.provide(authenticatedAuthLayer),
       );
       const appLayer = HttpRouter.serve(routesLayer, {

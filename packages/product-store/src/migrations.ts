@@ -189,6 +189,22 @@ const addReviewPlanObjective = Effect.gen(function* () {
   `;
 });
 
+// Approved-plan pipeline state: the durable scheduler needs a persisted,
+// restart-safe pipeline lifecycle on the plan itself, separate from the
+// per-step run records.
+const addReviewPlanPipelineState = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    ALTER TABLE review_plans ADD COLUMN pipeline_state TEXT
+  `;
+  yield* sql`
+    ALTER TABLE review_plans ADD COLUMN pipeline_started_at TEXT
+  `;
+  yield* sql`
+    ALTER TABLE review_plans ADD COLUMN pipeline_terminal_at TEXT
+  `;
+});
+
 export const runProductStoreMigrations = Effect.fn(function* () {
   yield* Migrator.make({})({
     loader: Migrator.fromRecord({
@@ -196,6 +212,7 @@ export const runProductStoreMigrations = Effect.fn(function* () {
       "2_CreateReviewRuns": createReviewRunTables,
       "3_CreateCoordinatorTables": createCoordinatorTables,
       "4_AddReviewPlanObjective": addReviewPlanObjective,
+      "5_AddReviewPlanPipelineState": addReviewPlanPipelineState,
     }),
     table: REVIEW_MIGRATION_TABLE,
   });

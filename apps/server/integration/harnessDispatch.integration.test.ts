@@ -34,6 +34,7 @@ import {
   Coordinator,
   CoordinatorContextSupplier,
   CoordinatorLive,
+  PipelineSchedulerLive,
   ProductDispatchLive,
   ProductRunLive,
   ProductStore,
@@ -258,6 +259,13 @@ it.live(
           ),
           Layer.provide(T3HarnessLive.pipe(Layer.provide(t3Layer))),
           Layer.provide(
+            PipelineSchedulerLive.pipe(
+              Layer.provide(ProductRunLive),
+              Layer.provide(ProductStoreLive),
+              Layer.provide(T3HarnessLive.pipe(Layer.provide(t3Layer))),
+            ),
+          ),
+          Layer.provide(
             VerificationLive.pipe(
               Layer.provide(
                 ProductStoreLive.pipe(Layer.provide(makeSqlitePersistenceLive(harness.dbPath))),
@@ -317,16 +325,6 @@ it.live(
 
             const saveResponse = yield* jsonPost(`${baseUrl}/api/product/plans`, approvedPlan);
             assert.equal(saveResponse.status, 200);
-            const approveResponse = yield* jsonPost(
-              `${baseUrl}/api/product/plans/plan-harness-1/approval`,
-              {
-                state: "approved",
-                approvedAt: NOW,
-                approvedBy: "operator",
-                planFingerprint: fingerprint,
-              },
-            );
-            assert.equal(approveResponse.status, 200);
 
             const turnResponse: TestTurnResponse = {
               events: [
@@ -358,16 +356,29 @@ it.live(
                 },
               ],
             };
+            // The approval auto-launches the pipeline (one approval dispatches the
+            // dependency-free step), so the session's scripted turn must be queued
+            // before the approval is granted.
             yield* harness.adapterHarness!.queueTurnResponseForNextSession(turnResponse);
 
-            const startResponse = yield* jsonPost(`${baseUrl}/api/product/runs/start`, {
-              planId: "plan-harness-1",
-              stepId: "impl-0",
-              commandId: "cmd-harness-run-1",
-              projectId: String(PROJECT_ID),
-            });
-            assert.equal(startResponse.status, 200);
-            const started = (yield* startResponse.json) as {
+            const approveResponse = yield* jsonPost(
+              `${baseUrl}/api/product/plans/plan-harness-1/approval`,
+              {
+                state: "approved",
+                approvedAt: NOW,
+                approvedBy: "operator",
+                planFingerprint: fingerprint,
+              },
+            );
+            assert.equal(approveResponse.status, 200);
+
+            // The pipeline dispatched impl-0 during approval; read the run instead
+            // of starting it again (a manual start is now refused as a duplicate).
+            const pipelineRunResponse = yield* HttpClient.get(
+              `${baseUrl}/api/product/runs/plan-harness-1/impl-0`,
+            );
+            assert.equal(pipelineRunResponse.status, 200);
+            const started = (yield* pipelineRunResponse.json) as {
               readonly run: { readonly state: string; readonly harnessSessionId?: string };
             };
             assert.equal(started.run.state, "running");

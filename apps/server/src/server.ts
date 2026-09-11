@@ -140,6 +140,8 @@ import { T3RuntimeLive } from "./product/t3Runtime.ts";
 import { T3HarnessLive } from "@review-workspace-next/harness-t3";
 import {
   CoordinatorLive,
+  PipelineSchedulerDaemonLive,
+  PipelineSchedulerLive,
   ProductDispatchLive,
   ProductRunLive,
   ProductStoreLive,
@@ -604,6 +606,32 @@ export const makeRoutesLayer = Layer.mergeAll(
                 ),
               ),
               Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+            ),
+          ),
+        ),
+      ),
+      Layer.provide(
+        PipelineSchedulerLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+          Layer.provide(
+            ProductRunLive.pipe(
+              Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+              Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+            ),
+          ),
+        ),
+      ),
+      Layer.provide(
+        PipelineSchedulerDaemonLive.pipe(
+          Layer.provide(
+            PipelineSchedulerLive.pipe(
+              Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+              Layer.provide(
+                ProductRunLive.pipe(
+                  Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+                  Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+                ),
+              ),
             ),
           ),
         ),

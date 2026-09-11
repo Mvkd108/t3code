@@ -26,6 +26,7 @@ import {
   Coordinator,
   CoordinatorContextSupplier,
   CoordinatorLive,
+  PipelineSchedulerLive,
   ProductDispatchLive,
   ProductRunLive,
   ProductStoreLive,
@@ -135,6 +136,14 @@ it.live("runs the durable plan/approval/dispatch flow over the product HTTP surf
           ),
         ),
         Layer.provide(HarnessLayer),
+        Layer.provide(
+          PipelineSchedulerLive.pipe(
+            Layer.provide(ProductRunLive),
+            Layer.provide(ProductStoreLive),
+            Layer.provide(HarnessLayer),
+            Layer.provide(makeSqlitePersistenceLive(dbPath)),
+          ),
+        ),
         Layer.provide(authenticatedAuthLayer),
       );
       const appLayer = HttpRouter.serve(routesLayer, {
