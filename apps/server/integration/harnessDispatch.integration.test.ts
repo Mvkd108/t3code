@@ -450,6 +450,47 @@ it.live(
             });
             assert.equal(duplicateResponse.status, 409);
             assert.equal(harness.adapterHarness?.getStartCount(), 1);
+
+            // Full-stack verify → acceptance-gate → accept chain over HTTP.
+            const verifyResponse = yield* jsonPost(
+              `${baseUrl}/api/product/runs/plan-harness-1/impl-0/verify`,
+              {},
+            );
+            assert.equal(verifyResponse.status, 200);
+            const verified = (yield* verifyResponse.json) as {
+              readonly diffFingerprint: string;
+              readonly changedFiles: ReadonlyArray<string>;
+            };
+            assert.match(verified.diffFingerprint, /^[0-9a-f]{64}$/u);
+
+            const gateResponse = yield* HttpClient.get(
+              `${baseUrl}/api/product/runs/plan-harness-1/impl-0/acceptance-gate`,
+            );
+            assert.equal(gateResponse.status, 200);
+            const gate = (yield* gateResponse.json) as {
+              readonly allowed: boolean;
+              readonly reasons: ReadonlyArray<string>;
+            };
+            assert.equal(gate.allowed, true, `gate blocked by: ${gate.reasons.join("; ")}`);
+
+            const acceptResponse = yield* jsonPost(`${baseUrl}/api/product/acceptance`, {
+              runId: "plan-harness-1",
+              stepId: "impl-0",
+              accepted: true,
+              decidedBy: "operator",
+              decidedAt: NOW,
+            });
+            assert.equal(acceptResponse.status, 200);
+
+            const acceptance = yield* Effect.provide(
+              Effect.gen(function* () {
+                const store = yield* ProductStore;
+                return yield* store.loadAcceptance("plan-harness-1");
+              }),
+              Layer.provideMerge(ProductStoreLive, makeSqlitePersistenceLive(harness.dbPath)),
+            ).pipe(Effect.provide(NodeServices.layer));
+            assert.equal(Option.isSome(acceptance), true);
+            if (Option.isSome(acceptance)) assert.equal(acceptance.value.accepted, true);
           }).pipe(Effect.provide(appLayer)),
         );
       }),
