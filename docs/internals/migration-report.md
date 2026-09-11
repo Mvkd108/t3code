@@ -29,35 +29,41 @@ the machine's `~/.codex/config.toml` (owner decision) plus the Codex usage
 window. See `C:\Users\madha\projects\review-workspace\context\sessions\
 2026-09-10-durable-host.md`.
 
-Continuation September 11 (harness boundary + production dispatch): the product
-now depends on a provider-neutral harness contract instead of T3 orchestration
-types. Two new packages implement the boundary: `@review-workspace-next/harness`
-(provider, model, session, and normalized-event types plus the `Harness`
-service contract, with zero T3 imports) and `@review-workspace-next/harness-t3`
-(the T3 implementation translating T3 services/contracts onto the harness,
-including a minimal T3-typed `T3Runtime` seam whose live wiring lives in
+Continuation September 11 (second slice): the product now depends on a
+provider-neutral harness contract instead of T3 orchestration types. Two new
+packages implement the boundary: `@review-workspace-next/harness` (provider,
+model, session, and normalized-event types plus the `Harness` service contract,
+with zero T3 imports) and `@review-workspace-next/harness-t3` (the T3
+implementation translating T3 services/contracts onto the harness, including a
+minimal T3-typed `T3Runtime` seam whose live wiring lives in
 `apps/server/src/product/t3Runtime.ts`). `product-domain` now imports its
 catalogue types from the harness contract and still has no T3 imports.
 `ProductRun` (`packages/product-store/src/ProductRun.ts`) is the production
-dispatch execution service: it validates the stored approved plan against the
-server-derived harness catalogue, checks dependency readiness, holds a durable
-writer lease, records the dispatch intent, creates/resumes the harness session,
-sends the exact approved message with a stable operation identity, persists
-normalized events and a ten-state run machine, surfaces questions/permissions
-on the original session, and releases the lease only on a proven terminal
-state. Approvals persist the plan transition and the approval record in one
-transaction (`saveApprovalAtomic`) and are fingerprint-bound to the reviewed
-plan. The authenticated HTTP surface gains run endpoints (start, read,
-question/permission answer, cancel, reconcile). A new integration test
-(`apps/server/integration/harnessDispatch.integration.test.ts`) runs the
-complete approved-plan-to-provider-turn path over T3's real orchestration
-engine, SQLite event store, a real temporary Git repository, the harness
-boundary, and the authenticated HTTP surface with a scripted provider, proving
-exactly one provider turn, exact model pinning, completion, lease release, and
-no resend. The live-provider criterion remains blocked by the machine's
-`~/.codex/config.toml`; protocol-simulation/local-integration is the highest
-evidence achieved in this slice. See
+dispatch execution service. See
 `C:\Users\madha\projects\review-workspace\context\sessions\2026-09-11-harness-dispatch.md`.
+
+Continuation September 11/12 (coordinator, background events, verification,
+workspace): a model-driven coordinator (`Coordinator` in product-store) runs
+through the harness with the exact user-selected provider/model, produces a
+versioned structured proposal parsed deterministically (injection, self-approval,
+and raw-command attempts rejected), and converts it into an approval-gated draft
+plan. A server-owned background consumer (`RunEventConsumer`) persists normalized
+events idempotently and advances runs durably without UI refreshes, with
+restart resume and lease release on every terminal path. A host `Verification`
+service records git evidence, diff fingerprints, conflicts, and trusted-check
+results (safe process handling: bounded output, timeout kills the whole tree,
+traversal refused, failures never reinterpreted), and gates human acceptance on
+terminal state, current evidence, passed required checks, and no unresolved
+conflicts or blocking findings. The product HTTP surface gains provider
+catalogue, coordinator conversation, verification, and acceptance-gate
+endpoints. A custom `Review Workspace` interface is served at `/workspace` in
+`apps/web` with command, plan, run, and verify surfaces. Deterministic
+integration tests prove the full path over the real engine, SQLite, a real Git
+worktree, the harness boundary, and authenticated HTTP with a scripted
+provider. The live-provider criterion remains blocked by the machine's
+`~/.codex/config.toml`; protocol-simulation/local-integration is the highest
+evidence achieved. See
+`C:\Users\madha\projects\review-workspace\context\sessions\2026-09-11-coordinator-workspace.md`.
 
 The checkpoint is not self-cleared. This report is submitted for independent
 review by a different frontier model. Exact base and ending commits:

@@ -421,6 +421,7 @@ export const ConversationTurnResultWire = Schema.Struct({
   output: CoordinatorOutputWire,
   conversation: CoordinatorConversationWire,
   draftPlan: Schema.optional(StructuredPlanWire),
+  draftPlanFingerprint: Schema.optional(Schema.String),
   unresolvedQuestions: Schema.Array(
     Schema.Struct({ question: Schema.String, reason: Schema.String }),
   ),

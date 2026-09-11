@@ -195,7 +195,7 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           yield* annotateEnvironmentRequest(args.endpoint.name);
           yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
           const now = yield* nowIso;
-          return yield* coordinator
+          const result = yield* coordinator
             .startConversation({
               conversationId: args.payload.conversationId,
               projectId: args.payload.projectId,
@@ -204,6 +204,12 @@ export const productHttpApiLayer = HttpApiBuilder.group(
               now,
             })
             .pipe(Effect.catch((error) => failCoordinator(error)));
+          return {
+            ...result,
+            ...(result.draftPlan
+              ? { draftPlanFingerprint: Domain.computePlanFingerprint(result.draftPlan) }
+              : {}),
+          };
         }),
       )
       .handle(
@@ -212,13 +218,19 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           yield* annotateEnvironmentRequest(args.endpoint.name);
           yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
           const now = yield* nowIso;
-          return yield* coordinator
+          const result = yield* coordinator
             .sendMessage({
               conversationId: args.payload.conversationId,
               content: args.payload.content,
               now,
             })
             .pipe(Effect.catch((error) => failCoordinator(error)));
+          return {
+            ...result,
+            ...(result.draftPlan
+              ? { draftPlanFingerprint: Domain.computePlanFingerprint(result.draftPlan) }
+              : {}),
+          };
         }),
       )
       .handle(
