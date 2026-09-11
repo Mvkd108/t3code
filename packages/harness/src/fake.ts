@@ -166,6 +166,8 @@ export function makeFakeHarness(state: FakeHarnessState): HarnessShape {
       return Effect.succeed(provider.models);
     },
     getProject: (projectId) => Effect.succeed(optionFromNullable(state.projects.get(projectId))),
+    listProjects: (): Effect.Effect<ReadonlyArray<ProjectInfo>, HarnessError> =>
+      Effect.succeed([...state.projects.values()]),
     createSession: (input) => {
       if (state.failSessionCreation) {
         return fail({ kind: "session-creation-failed" });

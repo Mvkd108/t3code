@@ -147,6 +147,13 @@ function t3RuntimeLayer(harness: OrchestrationIntegrationHarness, snapshot: Serv
         ),
         Effect.mapError((cause) => backendError("get-project", cause)),
       ),
+    listProjects: () =>
+      harness.snapshotQuery.getSnapshot().pipe(
+        Effect.map((snapshot_) =>
+          snapshot_.projects.filter((project) => project.deletedAt === null),
+        ),
+        Effect.mapError((cause) => backendError("list-projects", cause)),
+      ),
     getThread: (threadId) =>
       harness.snapshotQuery.getSnapshot().pipe(
         Effect.map((snapshot_) =>

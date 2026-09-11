@@ -34,6 +34,7 @@ export interface T3RuntimeShape {
   readonly getProject: (
     projectId: string,
   ) => Effect.Effect<Option.Option<OrchestrationProject>, T3BackendError>;
+  readonly listProjects: () => Effect.Effect<ReadonlyArray<OrchestrationProject>, T3BackendError>;
   readonly getThread: (
     threadId: string,
   ) => Effect.Effect<Option.Option<OrchestrationThread>, T3BackendError>;

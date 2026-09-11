@@ -29,6 +29,7 @@ import {
   type ConversationResultWire,
   type ConversationViewWire,
   type PipelineStatusWire,
+  type ProjectInfoWire,
   type ProviderWire,
   type RunEntryWire,
   type RunSummaryWire,
@@ -113,6 +114,7 @@ const stateText = (state: string): string => stateLabel[state] ?? state;
 export function WorkspacePage() {
   const [tab, setTab] = useState<Tab>("command");
   const [providers, setProviders] = useState<ReadonlyArray<ProviderWire>>([]);
+  const [projects, setProjects] = useState<ReadonlyArray<ProjectInfoWire>>([]);
   const [projectId, setProjectId] = useState("project-1");
   const [model, setModel] = useState<string>("");
   const [objective, setObjective] = useState("");
@@ -171,6 +173,10 @@ export function WorkspacePage() {
           .map((model) => `${provider.instanceId}/${model.slug}`),
       )[0];
       if (first) setModel(first);
+    });
+    productApi.projects().then((catalogue) => {
+      setProjects(catalogue);
+      if (catalogue[0]?.projectId) setProjectId(catalogue[0].projectId);
     });
   }, []);
 
@@ -361,12 +367,28 @@ export function WorkspacePage() {
           </div>
           <div className="ml-auto flex flex-wrap items-center gap-3">
             <Label className="text-xs text-muted-foreground">Project</Label>
-            <Input
-              className="w-40"
-              value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
-              aria-label="Project id"
-            />
+            {projects.length > 0 ? (
+              <Select
+                value={projectId}
+                onValueChange={(value) => {
+                  if (value) setProjectId(value);
+                }}
+                aria-label="Project"
+              >
+                {projects.map((project) => (
+                  <SelectItem key={project.projectId} value={project.projectId}>
+                    {project.workspaceRoot}
+                  </SelectItem>
+                ))}
+              </Select>
+            ) : (
+              <Input
+                className="w-40"
+                value={projectId}
+                onChange={(event) => setProjectId(event.target.value)}
+                aria-label="Project id"
+              />
+            )}
             <Label className="text-xs text-muted-foreground">Coordinator model</Label>
             <Select
               value={model}

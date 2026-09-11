@@ -108,6 +108,7 @@ export interface HarnessShape {
   readonly getProject: (
     projectId: string,
   ) => Effect.Effect<Option.Option<ProjectInfo>, HarnessError>;
+  readonly listProjects: () => Effect.Effect<ReadonlyArray<ProjectInfo>, HarnessError>;
   /** Create a provider session bound to an exact model and worktree. */
   readonly createSession: (
     input: CreateSessionInput,

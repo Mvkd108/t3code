@@ -54,6 +54,11 @@ const makeT3Runtime = Effect.gen(function* () {
         ),
         Effect.mapError((cause) => backendError("get-project", cause)),
       ),
+    listProjects: () =>
+      snapshotQuery.getSnapshot().pipe(
+        Effect.map((snapshot) => snapshot.projects.filter((project) => project.deletedAt === null)),
+        Effect.mapError((cause) => backendError("list-projects", cause)),
+      ),
     getThread: (threadId) =>
       snapshotQuery.getSnapshot().pipe(
         Effect.map((snapshot) =>

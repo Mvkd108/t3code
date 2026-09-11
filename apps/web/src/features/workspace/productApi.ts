@@ -59,6 +59,7 @@ export interface ProviderWire {
 
 export const productApi = {
   providers: (): Promise<ReadonlyArray<ProviderWire>> => get("/api/product/providers"),
+  projects: (): Promise<ReadonlyArray<ProjectInfoWire>> => get("/api/product/projects"),
   startConversation: (payload: unknown) =>
     post<ConversationResultWire>("/api/product/conversations/start", payload),
   sendMessage: (payload: unknown) =>
@@ -98,6 +99,11 @@ export interface StepPipelineStatusWire {
   readonly dependencies: ReadonlyArray<string>;
   readonly worktreePath?: string | undefined;
   readonly errorDetail?: string | undefined;
+}
+
+export interface ProjectInfoWire {
+  readonly projectId: string;
+  readonly workspaceRoot: string;
 }
 
 export interface PipelineStatusWire {

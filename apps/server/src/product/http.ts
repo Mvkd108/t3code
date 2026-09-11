@@ -206,6 +206,16 @@ export const productHttpApiLayer = HttpApiBuilder.group(
         }),
       )
       .handle(
+        "projects",
+        Effect.fn("product.projects")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          return yield* harness
+            .listProjects()
+            .pipe(Effect.catch((cause) => failInternal("product.projects", cause)));
+        }),
+      )
+      .handle(
         "startConversation",
         Effect.fn("product.startConversation")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);

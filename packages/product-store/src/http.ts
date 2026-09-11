@@ -479,6 +479,11 @@ export const CoordinatorOutputWire = Schema.Union([
   }),
 ]);
 
+export const ProjectInfoWire = Schema.Struct({
+  projectId: Schema.String,
+  workspaceRoot: Schema.String,
+});
+
 export const StartConversationRequestWire = Schema.Struct({
   conversationId: Schema.String,
   projectId: Schema.String,
@@ -691,7 +696,13 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
   )
   .add(
     HttpApiEndpoint.get("providers", "/api/product/providers", {
-      success: ProviderCatalogueWire,
+      success: Schema.Array(ProviderWire),
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("projects", "/api/product/projects", {
+      success: Schema.Array(ProjectInfoWire),
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )

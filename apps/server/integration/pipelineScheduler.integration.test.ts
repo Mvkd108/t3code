@@ -216,6 +216,18 @@ it.live("one approval launches the fan-out pipeline over the product HTTP surfac
             return `http://127.0.0.1:${address.port}`;
           });
 
+          // The authenticated project list reflects the registered project.
+          const projectsResponse = yield* HttpClient.get(`${baseUrl}/api/product/projects`);
+          assert.equal(projectsResponse.status, 200);
+          const projectList = (yield* projectsResponse.json) as ReadonlyArray<{
+            readonly projectId: string;
+            readonly workspaceRoot: string;
+          }>;
+          assert.equal(
+            projectList.some((entry) => entry.projectId === PROJECT_ID),
+            true,
+          );
+
           const saveResponse = yield* jsonPost(`${baseUrl}/api/product/plans`, multiStepPlan());
           assert.equal(saveResponse.status, 200);
 

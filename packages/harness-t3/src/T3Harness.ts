@@ -197,6 +197,17 @@ const makeT3Harness = Effect.gen(function* () {
       Effect.mapError(toProviderError("get-project")),
     );
 
+  const listProjects: HarnessShape["listProjects"] = () =>
+    backend.listProjects().pipe(
+      Effect.map((projects) =>
+        projects.map((project) => ({
+          projectId: String(project.id),
+          workspaceRoot: project.workspaceRoot,
+        })),
+      ),
+      Effect.mapError(toProviderError("list-projects")),
+    );
+
   const sendMessage: HarnessShape["sendMessage"] = (input: SendMessageInput) =>
     Effect.gen(function* () {
       const now = yield* nowIso;
@@ -337,6 +348,7 @@ const makeT3Harness = Effect.gen(function* () {
     discoverProviders,
     discoverModels,
     getProject,
+    listProjects,
     createSession,
     inspectSession,
     sendMessage,
