@@ -184,6 +184,37 @@ it("normalizes T3 runtime events into distinct product events", () => {
   assert.equal(question?.kind, "question");
   assert.equal(question?.kind === "question" ? question.requestId : "", "req-1");
 
+  const multi = normalizeProviderRuntimeEvent(
+    runtimeEvent({
+      type: "user-input.requested",
+      requestId: RuntimeRequestId.make("req-multi"),
+      payload: {
+        questions: [
+          {
+            id: "target",
+            header: "T",
+            question: "which target?",
+            options: [
+              { label: "A", description: "", value: "a" },
+              { label: "B", description: "", value: "b" },
+            ],
+          },
+          { id: "scope", header: "S", question: "which scope?", options: [] },
+        ],
+      },
+    }),
+  );
+  assert.equal(multi?.kind, "question");
+  if (multi?.kind === "question") {
+    // Every question of the native request is preserved with its own id.
+    assert.equal(multi.questions.length, 2);
+    assert.equal(multi.questions[0]?.id, "target");
+    assert.equal(multi.questions[0]?.prompt, "which target?");
+    assert.equal(multi.questions[0]?.options?.[0]?.value, "a");
+    assert.equal(multi.questions[1]?.id, "scope");
+    assert.equal(multi.questions[1]?.prompt, "which scope?");
+  }
+
   const permission = normalizeProviderRuntimeEvent(
     runtimeEvent({
       type: "request.opened",

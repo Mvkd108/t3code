@@ -410,6 +410,7 @@ const makeProductRun = Effect.gen(function* () {
         at: snapshot.pendingQuestion.at,
         sessionId,
         requestId: snapshot.pendingQuestion.requestId,
+        questions: snapshot.pendingQuestion.questions,
         prompt: snapshot.pendingQuestion.prompt,
       } satisfies NormalizedEvent);
     }
@@ -512,7 +513,7 @@ const makeProductRun = Effect.gen(function* () {
         .answerQuestion({
           sessionId: record.harnessSessionId!,
           requestId: input.requestId,
-          answer: input.answer,
+          answers: input.answers,
         })
         .pipe(Effect.mapError((error) => harnessError("answer-question", error)));
       yield* store.saveRunState(withState(record, { state: "running" }));

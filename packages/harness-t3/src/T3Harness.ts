@@ -240,7 +240,9 @@ const makeT3Harness = Effect.gen(function* () {
           commandId: CommandId.make(`answer-question:${input.requestId}:${input.sessionId}`),
           threadId: ThreadId.make(input.sessionId),
           requestId: ApprovalRequestId.make(input.requestId),
-          answers: { answer: input.answer },
+          answers: Object.fromEntries(
+            input.answers.map(({ questionId, answer }) => [questionId, answer]),
+          ),
           createdAt: now,
         })
         .pipe(Effect.mapError(toInputError("answer-question")));

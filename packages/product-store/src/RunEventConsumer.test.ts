@@ -240,7 +240,7 @@ it.effect("a question event blocks the run and maps the native request id", () =
         runId: "plan-consumer-1",
         stepId: "impl-0",
         requestId: "q-native-1",
-        answer: "yes",
+        answers: [{ questionId: "q-native-1", answer: "yes" }],
       });
       assert.equal(state.calls.answerQuestion[0]!.sessionId, summary.run.harnessSessionId);
       assert.equal(state.calls.answerQuestion[0]!.requestId, "q-native-1");

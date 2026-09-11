@@ -293,6 +293,20 @@ export const NormalizedEventWire = Schema.Union([
     ...NormalizedEventBase.fields,
     kind: Schema.Literal("question"),
     requestId: Schema.String,
+    questions: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        prompt: Schema.String,
+        options: Schema.optional(
+          Schema.Array(
+            Schema.Struct({
+              value: Schema.String,
+              label: Schema.optional(Schema.String),
+            }),
+          ),
+        ),
+      }),
+    ),
     prompt: Schema.String,
   }),
   Schema.Struct({
@@ -361,12 +375,21 @@ export const StartRunRequestWire = Schema.Struct({
 
 export const AnswerQuestionRequestWire = Schema.Struct({
   requestId: Schema.String,
-  answer: Schema.Unknown,
+  /** One answer per native question id; legacy single-value answers use "question". */
+  answers: Schema.Array(Schema.Struct({ questionId: Schema.String, answer: Schema.Unknown })),
 });
 
 export const AnswerPermissionRequestWire = Schema.Struct({
   requestId: Schema.String,
   decision: Schema.String,
+});
+
+export const CreateCorrectionRequestWire = Schema.Struct({
+  /** Plan id for the new correction plan (draft, awaiting approval). */
+  planId: Schema.String,
+  /** Review finding ids this correction addresses. */
+  findingIds: Schema.Array(Schema.String),
+  objective: Schema.String,
 });
 
 export const ReconcileRunsWire = Schema.Array(
@@ -731,6 +754,14 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
       params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
       payload: ReviewFindingWire,
       success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("createCorrection", "/api/product/runs/:planId/:stepId/correction", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      payload: CreateCorrectionRequestWire,
+      success: Schema.Struct({ planId: Schema.String }),
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )

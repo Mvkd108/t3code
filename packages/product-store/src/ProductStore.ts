@@ -131,6 +131,12 @@ export interface ProductStoreShape {
     runId: string,
     finding: ReviewFinding,
   ) => Effect.Effect<void, ProductStoreFailure>;
+  /** Link findings to a correction plan; a linked blocking finding no longer blocks acceptance. */
+  readonly markFindingsCorrected: (
+    runId: string,
+    findingIds: ReadonlyArray<string>,
+    correctionRunId: string,
+  ) => Effect.Effect<void, ProductStoreFailure>;
   readonly saveAcceptance: (
     acceptance: HumanAcceptance,
   ) => Effect.Effect<void, ProductStoreFailure>;

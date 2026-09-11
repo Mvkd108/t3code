@@ -50,7 +50,20 @@ export type NormalizedEvent =
       readonly id: string;
       readonly at: string;
       readonly sessionId: string;
+      /** Native request identifier; the callback the provider expects. */
       readonly requestId: string;
+      /** Every question of this request, each with its native id. */
+      readonly questions: ReadonlyArray<{
+        readonly id: string;
+        readonly prompt: string;
+        readonly options?:
+          | ReadonlyArray<{
+              readonly value: string;
+              readonly label?: string | undefined;
+            }>
+          | undefined;
+      }>;
+      /** Single-question convenience label (first question), for legacy renderers. */
       readonly prompt: string;
     }
   | {

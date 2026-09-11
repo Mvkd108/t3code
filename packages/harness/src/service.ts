@@ -71,7 +71,8 @@ export interface CreateWorktreeResult {
 export interface AnswerQuestionInput {
   readonly sessionId: string;
   readonly requestId: string;
-  readonly answer: unknown;
+  /** One answer per native question id; empty answers are omitted by the provider mapping. */
+  readonly answers: ReadonlyArray<{ readonly questionId: string; readonly answer: unknown }>;
 }
 
 export interface AnswerPermissionInput {

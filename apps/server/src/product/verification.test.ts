@@ -234,6 +234,15 @@ it.live("acceptance is blocked until evidence is current and required checks pas
             gate.reasons.some((reason) => reason.includes("blocking")),
             true,
           );
+
+          // Linking the finding to a correction run unblocks acceptance again.
+          yield* store.markFindingsCorrected("plan-verify-1", ["finding-1"], "plan-corr-1");
+          gate = yield* verification.canAccept({
+            runId: "plan-verify-1",
+            stepId: "impl-0",
+            now: NOW,
+          });
+          assert.equal(gate.allowed, true);
         }),
         layer(dbPath),
       );

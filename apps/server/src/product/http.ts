@@ -530,7 +530,7 @@ export const productHttpApiLayer = HttpApiBuilder.group(
               runId: args.params.planId,
               stepId: args.params.stepId,
               requestId: args.payload.requestId,
-              answer: args.payload.answer,
+              answers: args.payload.answers,
             })
             .pipe(Effect.catch((error) => failRun(error)));
         }),
@@ -616,6 +616,64 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           yield* store
             .appendReviewFinding(args.params.planId, args.payload as ReviewFinding)
             .pipe(Effect.catch((cause) => failInternal("product.addReviewFinding", cause)));
+        }),
+      )
+      .handle(
+        "createCorrection",
+        Effect.fn("product.createCorrection")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          const run = yield* store
+            .loadRunState(args.params.planId, args.params.stepId)
+            .pipe(Effect.catch((cause) => failInternal("product.createCorrection", cause)));
+          if (run._tag === "None") {
+            return yield* notFound("run");
+          }
+          const source = run.value;
+          // A correction run reuses the exact registered worktree the original
+          // run wrote, unless the operator later revises the plan.
+          const correctionPlan: StructuredPlan = {
+            planId: args.payload.planId,
+            objective: args.payload.objective,
+            createdAt: now,
+            parentRunId: source.planId,
+            parentStepId: source.stepId,
+            steps: [
+              {
+                id: "correct",
+                objective: args.payload.objective,
+                roles: ["implementer"],
+                target: {
+                  providerInstanceId: source.providerInstanceId,
+                  providerDriver: source.providerInstanceId,
+                  providerModelId: source.providerModelId,
+                  agentProfile: "implementer",
+                  ...(source.projectId !== undefined ? { projectId: source.projectId } : {}),
+                  worktreePolicy: { mode: "existing", worktreePath: source.worktreePath },
+                  sessionPolicy: { mode: "fresh", restartSafe: false },
+                },
+                dependencies: [],
+                requestedPermissions: [],
+                risks: [],
+              },
+            ],
+            approval: { state: "draft" },
+            requestedPermissions: [],
+            risks: [],
+          };
+          yield* store
+            .savePlan(correctionPlan)
+            .pipe(Effect.catch((cause) => failInternal("product.createCorrection.save", cause)));
+          // Link the findings so an addressed blocking finding stops blocking.
+          yield* store
+            .markFindingsCorrected(
+              args.params.planId,
+              args.payload.findingIds,
+              correctionPlan.planId,
+            )
+            .pipe(Effect.catch((cause) => failInternal("product.createCorrection.link", cause)));
+          return { planId: correctionPlan.planId };
         }),
       )
       .handle(

@@ -175,12 +175,36 @@ function pendingQuestionFromThread(thread: OrchestrationThread): PendingQuestion
     if (activity.kind !== "user-input.requested") continue;
     const payload = isRecord(activity.payload) ? activity.payload : null;
     const questions = Array.isArray(payload?.questions) ? payload.questions : [];
-    const first = questions[0];
-    const prompt =
-      isRecord(first) && typeof first.question === "string" ? first.question : activity.summary;
+    const items = (questions as Array<Record<string, unknown>>).map((question, index) => {
+      const prompt =
+        typeof question.question === "string"
+          ? question.question
+          : typeof question.prompt === "string"
+            ? question.prompt
+            : activity.summary;
+      const id =
+        typeof question.id === "string"
+          ? question.id
+          : `${String((payload?.requestId as string | undefined) ?? activity.id)}:${index}`;
+      const options = Array.isArray(question.options)
+        ? (question.options as Array<Record<string, unknown>>)
+            .map((option) => ({
+              value: typeof option.value === "string" ? option.value : "",
+              ...(typeof option.label === "string" ? { label: option.label } : {}),
+            }))
+            .filter((option) => option.value.length > 0)
+        : undefined;
+      return {
+        id,
+        prompt,
+        ...(options !== undefined ? { options } : {}),
+      };
+    });
+    const requestId = String((payload?.requestId as string | undefined) ?? activity.id);
     return {
-      requestId: String((payload?.requestId as string | undefined) ?? activity.id),
-      prompt,
+      requestId,
+      questions: items,
+      prompt: items[0]?.prompt ?? activity.summary,
       at: activity.createdAt,
     };
   }
@@ -381,14 +405,36 @@ export function normalizeProviderRuntimeEvent(event: ProviderRuntimeEvent): Norm
         })),
       };
     case "user-input.requested": {
-      const first = event.payload.questions[0];
+      const questions = event.payload.questions.map((question, index) => {
+        const prompt = question.question ?? "provider asked a question";
+        const id = question.id ?? `${String(event.requestId ?? eventId)}:${index}`;
+        return {
+          id,
+          prompt,
+          ...(question.options !== undefined && question.options.length > 0
+            ? {
+                options: question.options.flatMap((option) =>
+                  option.value === undefined
+                    ? []
+                    : [
+                        {
+                          value: option.value,
+                          ...(option.label !== undefined ? { label: option.label } : {}),
+                        },
+                      ],
+                ),
+              }
+            : {}),
+        };
+      });
       return {
         kind: "question",
         id: `question:${eventId}`,
         at,
         sessionId,
         requestId: String(event.requestId ?? eventId),
-        prompt: first?.question ?? "provider asked a question",
+        questions,
+        prompt: questions[0]?.prompt ?? "provider asked a question",
       };
     }
     case "runtime.error": {

@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import type {
   HumanAcceptance,
   PlanApproval,
+  ReviewFinding,
   StructuredPlan,
   TrustedCheckConfig,
   VerificationEvidence,
@@ -172,6 +173,46 @@ it.layer(ProductStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()
         assert.equal(
           mine.every((summary) => summary.includes("approved")),
           true,
+        );
+      }),
+    );
+
+    it.effect("linking findings to a correction run unblocks them", () =>
+      Effect.gen(function* () {
+        const store = yield* ProductStore;
+        yield* store.saveEvidence(evidence("run-corr"));
+        const finding: ReviewFinding = {
+          id: "finding-corr-1",
+          severity: "blocking",
+          summary: "needs rework",
+          path: "README.md",
+        };
+        yield* store.appendReviewFinding("run-corr", finding);
+        let rows = yield* store.loadEvidenceByRun("run-corr");
+        assert.equal(rows.at(-1)?.reviewFindings.length, 1);
+        assert.equal(rows.at(-1)?.reviewFindings[0]?.correctionRunId, undefined);
+
+        yield* store.markFindingsCorrected("run-corr", ["finding-corr-1"], "plan-corr-1");
+        rows = yield* store.loadEvidenceByRun("run-corr");
+        assert.equal(rows.at(-1)?.reviewFindings[0]?.correctionRunId, "plan-corr-1");
+        // Other findings are untouched.
+        const advisory: ReviewFinding = {
+          id: "finding-corr-2",
+          severity: "note",
+          summary: "style suggestion",
+          path: "README.md",
+        };
+        yield* store.appendReviewFinding("run-corr", advisory);
+        yield* store.markFindingsCorrected("run-corr", ["finding-corr-1"], "plan-corr-2");
+        rows = yield* store.loadEvidenceByRun("run-corr");
+        const findings = rows.at(-1)!.reviewFindings;
+        assert.equal(
+          findings.find((entry) => entry.id === "finding-corr-1")?.correctionRunId,
+          "plan-corr-2",
+        );
+        assert.equal(
+          findings.find((entry) => entry.id === "finding-corr-2")?.correctionRunId,
+          undefined,
         );
       }),
     );

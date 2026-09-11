@@ -666,14 +666,19 @@ it.effect("a question resumes the same provider session after its answer", () =>
       });
       const session = state.sessions.get(summary.run.harnessSessionId!);
       if (!session) throw new Error("expected a session");
-      session.pendingQuestion = { requestId: "q-1", prompt: "continue?", at: NOW };
+      session.pendingQuestion = {
+        requestId: "q-1",
+        questions: [{ id: "q-1", prompt: "continue?" }],
+        prompt: "continue?",
+        at: NOW,
+      };
       const blocked = yield* run.refreshRun({ runId: "plan-1", stepId: "impl-0", now: NOW });
       assert.equal(blocked.run.state, "blocked-on-question");
       yield* run.answerQuestion({
         runId: "plan-1",
         stepId: "impl-0",
         requestId: "q-1",
-        answer: "yes",
+        answers: [{ questionId: "q-1", answer: "yes" }],
       });
       assert.equal(state.calls.answerQuestion[0]!.sessionId, summary.run.harnessSessionId);
       assert.equal(state.calls.answerQuestion[0]!.requestId, "q-1");

@@ -248,7 +248,7 @@ export function WorkspacePage() {
       if (kind === "question") {
         await productApi.answerQuestion(runDetail.run.planId, runDetail.run.stepId, {
           requestId,
-          answer,
+          answers: [{ questionId: requestId, answer }],
         });
       } else {
         await productApi.answerPermission(runDetail.run.planId, runDetail.run.stepId, {

@@ -45,7 +45,8 @@ export interface RunSummary {
 
 export interface AnswerQuestionInput extends RunKey {
   readonly requestId: string;
-  readonly answer: unknown;
+  /** One answer per native question id in the request. */
+  readonly answers: ReadonlyArray<{ readonly questionId: string; readonly answer: unknown }>;
 }
 
 export interface AnswerPermissionInput extends RunKey {

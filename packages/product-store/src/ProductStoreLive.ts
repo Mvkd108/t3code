@@ -1002,6 +1002,35 @@ const makeProductStore = Effect.gen(function* () {
           capturedAt: evidence.capturedAt,
         }).pipe(Effect.mapError(toStoreError("ProductStore.appendReviewFinding")));
       }),
+    markFindingsCorrected: (runId, findingIds, correctionRunId) =>
+      Effect.gen(function* () {
+        const rows = yield* loadEvidenceByRun({ runId }).pipe(
+          Effect.mapError(toStoreError("ProductStore.markFindingsCorrected")),
+        );
+        const latest = rows.at(-1);
+        if (!latest) {
+          return yield* Effect.fail(
+            new ProductStoreError({
+              operation: "ProductStore.markFindingsCorrected",
+              detail: `no evidence for run ${runId}`,
+            }),
+          );
+        }
+        const evidence = latest.evidenceJson as VerificationEvidence;
+        const wanted = new Set(findingIds);
+        const updated: VerificationEvidence = {
+          ...evidence,
+          reviewFindings: evidence.reviewFindings.map((finding) =>
+            wanted.has(finding.id) ? { ...finding, correctionRunId } : finding,
+          ),
+        };
+        yield* saveEvidence({
+          evidenceId: evidence.evidenceId,
+          runId,
+          evidenceJson: updated,
+          capturedAt: evidence.capturedAt,
+        }).pipe(Effect.mapError(toStoreError("ProductStore.markFindingsCorrected")));
+      }),
     saveAcceptance: (acceptance) =>
       saveAcceptance({
         runId: acceptance.runId,

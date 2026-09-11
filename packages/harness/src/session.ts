@@ -46,8 +46,24 @@ export interface SessionActivity {
   readonly at: string;
 }
 
+export interface PendingQuestionItem {
+  /** Native per-question identifier inside the request. */
+  readonly id: string;
+  readonly prompt: string;
+  readonly options?:
+    | ReadonlyArray<{
+        readonly value: string;
+        readonly label?: string | undefined;
+      }>
+    | undefined;
+}
+
 export interface PendingQuestion {
+  /** Native request identifier; the callback the provider expects. */
   readonly requestId: string;
+  /** The full question list of this request (multi-question requests preserve every question). */
+  readonly questions: ReadonlyArray<PendingQuestionItem>;
+  /** Single-question convenience label (first question), for legacy renderers. */
   readonly prompt: string;
   readonly at: string;
 }

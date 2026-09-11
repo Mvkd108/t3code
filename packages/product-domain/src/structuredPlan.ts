@@ -58,4 +58,8 @@ export interface StructuredPlan {
   readonly approval: PlanApproval;
   readonly requestedPermissions: ReadonlyArray<PermissionRequest>;
   readonly risks: ReadonlyArray<RiskNote>;
+  /** Run/step this plan is a correction of, when created by the review loop. */
+  readonly parentRunId?: string | undefined;
+  /** The step of the parent run this plan corrects. */
+  readonly parentStepId?: string | undefined;
 }
