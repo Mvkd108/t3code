@@ -427,6 +427,18 @@ export const FrameworkDefinitionWire = Schema.Struct({
   createdAt: Schema.String,
 });
 
+export const RunHistoryEntryWire = Schema.Struct({
+  runId: Schema.String,
+  stepId: Schema.String,
+  state: Schema.String,
+  providerInstanceId: Schema.String,
+  providerModelId: Schema.String,
+  worktreePath: Schema.String,
+  createdAt: Schema.String,
+  terminalAt: Schema.optional(Schema.String),
+  errorDetail: Schema.optional(Schema.String),
+});
+
 export const ReconcileRunsWire = Schema.Array(
   Schema.Struct({
     runId: Schema.String,
@@ -771,6 +783,13 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
   .add(
     HttpApiEndpoint.get("reconcileRuns", "/api/product/runs/reconcile", {
       success: ReconcileRunsWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("listPlanRuns", "/api/product/plans/:planId/runs", {
+      params: Schema.Struct({ planId: Schema.String }),
+      success: Schema.Array(RunHistoryEntryWire),
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )

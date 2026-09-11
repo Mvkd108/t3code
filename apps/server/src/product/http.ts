@@ -584,6 +584,27 @@ export const productHttpApiLayer = HttpApiBuilder.group(
         }),
       )
       .handle(
+        "listPlanRuns",
+        Effect.fn("product.listPlanRuns")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const runs = yield* store
+            .listRunsByPlan(args.params.planId)
+            .pipe(Effect.catch((cause) => failInternal("product.listPlanRuns", cause)));
+          return runs.map((run) => ({
+            runId: run.runId,
+            stepId: run.stepId,
+            state: run.state,
+            providerInstanceId: run.providerInstanceId,
+            providerModelId: run.providerModelId,
+            worktreePath: run.worktreePath,
+            createdAt: run.createdAt,
+            ...(run.terminalAt !== undefined ? { terminalAt: run.terminalAt } : {}),
+            ...(run.errorDetail !== undefined ? { errorDetail: run.errorDetail } : {}),
+          }));
+        }),
+      )
+      .handle(
         "verifyRun",
         Effect.fn("product.verifyRun")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);

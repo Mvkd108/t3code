@@ -32,6 +32,7 @@ import {
   type ProjectInfoWire,
   type ProviderWire,
   type RunEntryWire,
+  type RunHistoryEntryWire,
   type RunSummaryWire,
   type VerificationEvidenceWire,
 } from "./productApi";
@@ -126,6 +127,7 @@ export function WorkspacePage() {
   const [evidence, setEvidence] = useState<VerificationEvidenceWire | null>(null);
   const [gate, setGate] = useState<AcceptanceGateWire | null>(null);
   const [pipeline, setPipeline] = useState<PipelineStatusWire | null>(null);
+  const [runHistory, setRunHistory] = useState<ReadonlyArray<RunHistoryEntryWire>>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -351,6 +353,17 @@ export function WorkspacePage() {
   useEffect(() => {
     if (draftPlan?.planId) void refreshPipeline(draftPlan.planId);
   }, [draftPlan?.planId, refreshPipeline, lastResult]);
+
+  useEffect(() => {
+    if (!draftPlan?.planId) return;
+    let cancelled = false;
+    void productApi.listPlanRuns(draftPlan.planId).then((runs) => {
+      if (!cancelled) setRunHistory(runs);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [draftPlan?.planId, lastResult]);
 
   const selectedModels = useMemo(() => {
     const [instanceId] = model.split("/");
@@ -653,6 +666,28 @@ export function WorkspacePage() {
                 onCancel={(planId, stepId) => void cancelRun(planId, stepId)}
               />
             </div>
+            {runHistory.length > 0 ? (
+              <div className="mt-4 rounded-lg border border-border bg-card p-4">
+                <h3 className="text-sm font-medium">Run history</h3>
+                <ul className="mt-2 space-y-1">
+                  {runHistory.map((entry) => (
+                    <li
+                      key={`${entry.runId}/${entry.stepId}`}
+                      className="flex flex-wrap items-center gap-2 text-sm"
+                    >
+                      <Badge variant={stateTone(entry.state)}>{stateText(entry.state)}</Badge>
+                      <span className="font-mono text-xs">{entry.stepId}</span>
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {entry.providerInstanceId}/{entry.providerModelId}
+                      </span>
+                      {entry.errorDetail ? (
+                        <span className="text-xs text-destructive">{entry.errorDetail}</span>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
           </section>
         ) : null}
 

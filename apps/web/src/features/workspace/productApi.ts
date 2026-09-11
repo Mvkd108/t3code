@@ -78,6 +78,8 @@ export const productApi = {
   cancelRun: (planId: string, stepId: string) =>
     post<null>(`/api/product/runs/${planId}/${stepId}/cancel`, {}),
   reconcileRuns: () => get<ReadonlyArray<RunEntryWire>>("/api/product/runs/reconcile"),
+  listPlanRuns: (planId: string) =>
+    get<ReadonlyArray<RunHistoryEntryWire>>(`/api/product/plans/${planId}/runs`),
   verifyRun: (planId: string, stepId: string) =>
     post<VerificationEvidenceWire>(`/api/product/runs/${planId}/${stepId}/verify`, {}),
   latestEvidence: (planId: string, stepId: string) =>
@@ -104,6 +106,18 @@ export interface StepPipelineStatusWire {
 export interface ProjectInfoWire {
   readonly projectId: string;
   readonly workspaceRoot: string;
+}
+
+export interface RunHistoryEntryWire {
+  readonly runId: string;
+  readonly stepId: string;
+  readonly state: string;
+  readonly providerInstanceId: string;
+  readonly providerModelId: string;
+  readonly worktreePath: string;
+  readonly createdAt: string;
+  readonly terminalAt?: string | undefined;
+  readonly errorDetail?: string | undefined;
 }
 
 export interface PipelineStatusWire {

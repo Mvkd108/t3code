@@ -322,6 +322,22 @@ it.live("one approval launches the fan-out pipeline over the product HTTP surfac
           assert.equal(cancelResponse.status, 200);
           const cancelled = (yield* cancelResponse.json) as { readonly state: string };
           assert.equal(cancelled.state, "cancelled");
+
+          // Run history lists the dispatched steps with their terminal states.
+          const historyResponse = yield* HttpClient.get(
+            `${baseUrl}/api/product/plans/plan-pipeline-http/runs`,
+          );
+          assert.equal(historyResponse.status, 200);
+          const history = (yield* historyResponse.json) as ReadonlyArray<{
+            readonly stepId: string;
+            readonly state: string;
+            readonly worktreePath: string;
+          }>;
+          assert.equal(history.length >= 2, true);
+          assert.equal(
+            history.some((entry) => entry.stepId === "impl-a" && entry.worktreePath.length > 0),
+            true,
+          );
         }).pipe(Effect.provide(appLayer)),
       );
     }),
