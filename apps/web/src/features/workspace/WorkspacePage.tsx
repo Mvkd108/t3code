@@ -847,40 +847,57 @@ export function RunPanel({ run, onAnswer, onCancel }: RunPanelProps) {
       </div>
       {activeQuestions.length > 0 ? (
         <div className="mt-3 space-y-2">
-          {activeQuestions.map((question, index) => (
-            <div key={index} className="rounded-lg border border-warning/40 bg-warning/5 p-3">
-              <div className="text-sm">
-                {question.kind === "question"
-                  ? "The agent asked a question"
-                  : "A permission request is pending"}
+          {activeQuestions.map((question, index) => {
+            const items =
+              question.kind === "question"
+                ? ((question as { readonly questions?: ReadonlyArray<{ readonly prompt: string }> })
+                    .questions ?? [])
+                : [];
+            return (
+              <div key={index} className="rounded-lg border border-warning/40 bg-warning/5 p-3">
+                <div className="text-sm">
+                  {question.kind === "question"
+                    ? items.length > 1
+                      ? "The agent asked several questions"
+                      : "The agent asked a question"
+                    : "A permission request is pending"}
+                </div>
+                {items.length > 0 ? (
+                  <ul className="mt-2 space-y-1 text-sm">
+                    {items.map((item, itemIndex) => (
+                      <li key={itemIndex}>- {item.prompt}</li>
+                    ))}
+                  </ul>
+                ) : null}
+                <div className="mt-2 flex gap-2">
+                  <Input
+                    className="max-w-64"
+                    placeholder={question.kind === "question" ? "Your answer" : "accept"}
+                    aria-label="Answer"
+                    id={`answer-${index}`}
+                  />
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      void (async () => {
+                        const input = document.getElementById(
+                          `answer-${index}`,
+                        ) as HTMLInputElement | null;
+                        await onAnswer(
+                          question.kind === "question" ? "question" : "permission",
+                          (question as { readonly requestId?: string }).requestId ?? "unknown",
+                          input?.value ??
+                            (question.kind === "permission-request" ? "accept" : "yes"),
+                        );
+                      })()
+                    }
+                  >
+                    Answer
+                  </Button>
+                </div>
               </div>
-              <div className="mt-2 flex gap-2">
-                <Input
-                  className="max-w-64"
-                  placeholder={question.kind === "question" ? "Your answer" : "accept"}
-                  aria-label="Answer"
-                  id={`answer-${index}`}
-                />
-                <Button
-                  size="sm"
-                  onClick={() =>
-                    void (async () => {
-                      const input = document.getElementById(
-                        `answer-${index}`,
-                      ) as HTMLInputElement | null;
-                      await onAnswer(
-                        question.kind === "question" ? "question" : "permission",
-                        (question as { readonly requestId?: string }).requestId ?? "unknown",
-                        input?.value ?? (question.kind === "permission-request" ? "accept" : "yes"),
-                      );
-                    })()
-                  }
-                >
-                  Answer
-                </Button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : null}
     </div>
