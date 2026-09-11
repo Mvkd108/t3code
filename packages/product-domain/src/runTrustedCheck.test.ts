@@ -70,4 +70,49 @@ describe("trusted check process execution", () => {
     const config = { ...definition, definitionHash: computeDefinitionHash(definition) };
     expect((await runTrustedCheck(config, "fp")).status).toBe("failed");
   });
+
+  it("captures bounded stdout and stderr", async () => {
+    const definition = {
+      ...check(
+        "process.stdout.write('out-line\\n'); process.stderr.write('err-line\\n'); process.exit(0)",
+      ),
+    };
+    const config = { ...definition, definitionHash: computeDefinitionHash(definition) };
+    const result = await runTrustedCheck(config, "fp");
+    expect(result.status).toBe("passed");
+    expect(result.stdout).toContain("out-line");
+    expect(result.stderr).toContain("err-line");
+  });
+
+  it("bounds output that would otherwise flood", async () => {
+    const definition = { ...check("process.stdout.write('x'.repeat(200000)); process.exit(0)") };
+    const config = { ...definition, definitionHash: computeDefinitionHash(definition) };
+    const result = await runTrustedCheck(config, "fp");
+    expect(result.status).toBe("passed");
+    expect(result.stdout!.length).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it("a timeout marks the run timed out and never passes", async () => {
+    const definition = { ...check("setInterval(() => {}, 1000)"), timeoutMs: 100 };
+    const config = { ...definition, definitionHash: computeDefinitionHash(definition) };
+    const result = await runTrustedCheck(config, "fp");
+    expect(result.timedOut).toBe(true);
+    expect(result.status).toBe("failed");
+  });
+
+  it("refuses a check directory outside the registered worktree", async () => {
+    const definition = { ...check("process.exit(0)"), directory: "C:/somewhere-else" };
+    const config = { ...definition, definitionHash: computeDefinitionHash(definition) };
+    await expect(runTrustedCheck(config, "fp", { rootDir: "C:/repo/worktree" })).rejects.toThrow(
+      "outside the registered worktree",
+    );
+  });
+
+  it("a failing check stays failed and is never reinterpreted as passing", async () => {
+    const config = check("process.exit(3)");
+    const result = await runTrustedCheck(config, "fp");
+    expect(result.status).toBe("failed");
+    expect(statusOf(config, result, "fp")).toBe("failed");
+    expect(result.exitCode).toBe(3);
+  });
 });

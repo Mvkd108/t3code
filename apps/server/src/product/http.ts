@@ -17,6 +17,7 @@ import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
 import { annotateEnvironmentRequest, requireEnvironmentScope } from "../auth/http.ts";
 import { ProductDispatch, ProductRun, ProductStore } from "@review-workspace-next/product-store";
 import { Harness } from "@review-workspace-next/harness";
+import { Verification } from "./verification.ts";
 import {
   ProductHttpApi,
   ProductHttpConflictError,
@@ -27,6 +28,7 @@ import {
 import type {
   HumanAcceptance,
   PlanApproval,
+  ReviewFinding,
   StructuredPlan,
   TrustedCheckConfig,
   VerificationEvidence,
@@ -140,6 +142,7 @@ export const productHttpApiLayer = HttpApiBuilder.group(
     const dispatch = yield* ProductDispatch;
     const productRun = yield* ProductRun;
     const harness = yield* Harness;
+    const verification = yield* Verification;
 
     return handlers
       .handle(
@@ -267,8 +270,27 @@ export const productHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("product.saveAcceptance")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
           yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const acceptance = args.payload as HumanAcceptance;
+          // Acceptance is allowed only when the run is terminal, evidence is
+          // current, required checks passed, and nothing is unresolved. A
+          // rejection with a note is always an operator statement.
+          if (acceptance.accepted) {
+            if (!acceptance.stepId) {
+              return yield* validation("acceptance needs the stepId of the run");
+            }
+            const gate = yield* verification
+              .canAccept({
+                runId: acceptance.runId,
+                stepId: acceptance.stepId,
+                now: acceptance.decidedAt,
+              })
+              .pipe(Effect.catch((cause) => failInternal("product.saveAcceptance.gate", cause)));
+            if (!gate.allowed) {
+              return yield* conflict(`acceptance blocked: ${gate.reasons.join("; ")}`);
+            }
+          }
           yield* store
-            .saveAcceptance(args.payload as HumanAcceptance)
+            .saveAcceptance(acceptance)
             .pipe(Effect.catch((cause) => failInternal("product.saveAcceptance", cause)));
         }),
       )
@@ -422,6 +444,52 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           return yield* productRun
             .reconcile(now)
             .pipe(Effect.catch((cause) => failInternal("product.reconcileRuns", cause)));
+        }),
+      )
+      .handle(
+        "verifyRun",
+        Effect.fn("product.verifyRun")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          return yield* verification
+            .verifyRun({ runId: args.params.planId, stepId: args.params.stepId, now })
+            .pipe(Effect.catch((cause) => failInternal("product.verifyRun", cause)));
+        }),
+      )
+      .handle(
+        "latestEvidence",
+        Effect.fn("product.latestEvidence")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const evidence = yield* verification
+            .latestEvidence(args.params.planId, args.params.stepId)
+            .pipe(Effect.catch((cause) => failInternal("product.latestEvidence", cause)));
+          if (evidence._tag === "None") {
+            return yield* notFound("evidence");
+          }
+          return evidence.value;
+        }),
+      )
+      .handle(
+        "acceptanceGate",
+        Effect.fn("product.acceptanceGate")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const now = yield* nowIso;
+          return yield* verification
+            .canAccept({ runId: args.params.planId, stepId: args.params.stepId, now })
+            .pipe(Effect.catch((cause) => failInternal("product.acceptanceGate", cause)));
+        }),
+      )
+      .handle(
+        "addReviewFinding",
+        Effect.fn("product.addReviewFinding")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          yield* store
+            .appendReviewFinding(args.params.planId, args.payload as ReviewFinding)
+            .pipe(Effect.catch((cause) => failInternal("product.addReviewFinding", cause)));
         }),
       );
   }),

@@ -14,6 +14,8 @@
 
 export interface HumanAcceptance {
   readonly runId: string;
+  /** The step whose run this acceptance refers to. */
+  readonly stepId?: string | undefined;
   readonly accepted: boolean;
   readonly decidedAt: string;
   readonly decidedBy: string;

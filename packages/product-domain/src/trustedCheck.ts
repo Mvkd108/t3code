@@ -43,6 +43,13 @@ export interface TrustedCheckResult {
   readonly finishedAt?: string | undefined;
   /** Diff fingerprint this result ran against. */
   readonly boundFingerprint: string;
+  /** Bounded stdout captured from the process (capped). */
+  readonly stdout?: string | undefined;
+  /** Bounded stderr captured from the process (capped). */
+  readonly stderr?: string | undefined;
+  readonly durationMs?: number | undefined;
+  /** True when the run was killed by the timeout; a timed-out check never passes. */
+  readonly timedOut?: boolean | undefined;
 }
 
 export function computeDefinitionHash(config: Omit<TrustedCheckConfig, "definitionHash">): string {

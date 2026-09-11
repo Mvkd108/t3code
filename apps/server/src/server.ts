@@ -134,12 +134,15 @@ import {
 } from "./serverRuntimeState.ts";
 import { orchestrationHttpApiLayer } from "./orchestration/http.ts";
 import { productHttpApiLayer } from "./product/http.ts";
+import { VerificationLive } from "./product/verification.ts";
 import { T3RuntimeLive } from "./product/t3Runtime.ts";
 import { T3HarnessLive } from "@review-workspace-next/harness-t3";
 import {
   ProductDispatchLive,
   ProductRunLive,
   ProductStoreLive,
+  RunEventConsumerDaemonLive,
+  RunEventConsumerLive,
 } from "@review-workspace-next/product-store";
 import { ProductHttpApi } from "@review-workspace-next/product-store/http";
 import * as NetService from "@t3tools/shared/Net";
@@ -570,6 +573,27 @@ export const makeRoutesLayer = Layer.mergeAll(
         ),
       ),
       Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+      Layer.provide(
+        VerificationLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+        ),
+      ),
+      Layer.provide(
+        RunEventConsumerDaemonLive.pipe(
+          Layer.provide(
+            RunEventConsumerLive.pipe(
+              Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+              Layer.provide(
+                ProductRunLive.pipe(
+                  Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+                  Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+                ),
+              ),
+              Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+            ),
+          ),
+        ),
+      ),
       Layer.provide(environmentAuthenticatedAuthLayer),
     ),
     otlpTracesProxyRouteLayer,

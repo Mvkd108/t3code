@@ -152,6 +152,7 @@ export const VerificationEvidenceWire = Schema.Struct({
 
 export const HumanAcceptanceWire = Schema.Struct({
   runId: Schema.String,
+  stepId: Schema.optional(Schema.String),
   accepted: Schema.Boolean,
   decidedAt: Schema.String,
   decidedBy: Schema.String,
@@ -358,6 +359,11 @@ export const ReconcileRunsWire = Schema.Array(
   }),
 );
 
+export const AcceptanceGateWire = Schema.Struct({
+  allowed: Schema.Boolean,
+  reasons: Schema.Array(Schema.String),
+});
+
 // ---- Product HTTP errors ----
 
 export class ProductHttpValidationError extends Schema.TaggedErrorClass<ProductHttpValidationError>()(
@@ -557,6 +563,35 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
   .add(
     HttpApiEndpoint.get("reconcileRuns", "/api/product/runs/reconcile", {
       success: ReconcileRunsWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("verifyRun", "/api/product/runs/:planId/:stepId/verify", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      success: VerificationEvidenceWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("latestEvidence", "/api/product/runs/:planId/:stepId/evidence", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      success: VerificationEvidenceWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("acceptanceGate", "/api/product/runs/:planId/:stepId/acceptance-gate", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      success: AcceptanceGateWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("addReviewFinding", "/api/product/runs/:planId/:stepId/review-findings", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      payload: ReviewFindingWire,
+      success: Schema.Void,
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}

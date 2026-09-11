@@ -41,6 +41,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServer } from "effe
 import { deriveServerPaths, ServerConfig } from "../src/config.ts";
 import { makeSqlitePersistenceLive } from "../src/persistence/Layers/Sqlite.ts";
 import { productHttpApiLayer } from "../src/product/http.ts";
+import { VerificationLive } from "../src/product/verification.ts";
 
 const OPERATOR_SCOPES = new Set([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
 
@@ -82,6 +83,7 @@ it.live("runs the durable plan/approval/dispatch flow over the product HTTP surf
         Layer.provide(ProductDispatchLive),
         Layer.provide(ProductStoreLive),
         Layer.provide(ProductRunLive.pipe(Layer.provide(ProductStoreLive))),
+        Layer.provide(VerificationLive.pipe(Layer.provide(ProductStoreLive))),
         Layer.provide(
           Layer.succeed(
             Harness,

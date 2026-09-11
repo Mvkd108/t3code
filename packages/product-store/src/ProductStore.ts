@@ -18,6 +18,7 @@ import type {
   HumanAcceptance,
   LeaseError,
   PlanApproval,
+  ReviewFinding,
   StructuredPlan,
   TrustedCheckConfig,
   VerificationEvidence,
@@ -125,6 +126,11 @@ export interface ProductStoreShape {
   readonly loadEvidenceByRun: (
     runId: string,
   ) => Effect.Effect<ReadonlyArray<VerificationEvidence>, ProductStoreFailure>;
+  /** Append a review finding to the latest evidence for a run. */
+  readonly appendReviewFinding: (
+    runId: string,
+    finding: ReviewFinding,
+  ) => Effect.Effect<void, ProductStoreFailure>;
   readonly saveAcceptance: (
     acceptance: HumanAcceptance,
   ) => Effect.Effect<void, ProductStoreFailure>;
