@@ -39,6 +39,10 @@
       "types": "./src/planValidation.ts",
       "import": "./src/planValidation.ts"
     },
+    "./planFingerprint": {
+      "types": "./src/planFingerprint.ts",
+      "import": "./src/planFingerprint.ts"
+    },
     "./fingerprint": {
       "types": "./src/fingerprint.ts",
       "import": "./src/fingerprint.ts"
@@ -65,6 +69,7 @@
     "test": "vp test run"
   },
   "dependencies": {
+    "@review-workspace-next/harness": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

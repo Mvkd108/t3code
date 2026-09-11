@@ -18,6 +18,12 @@ export interface PlanApproval {
   /** Plan id this plan revises. */
   readonly revisionOf?: string | undefined;
   readonly revisedAt?: string | undefined;
+  /**
+   * Fingerprint of the exact plan the operator reviewed. Dispatch compares the
+   * stored plan's fingerprint against this so a plan edited after review can
+   * never execute under a stale approval.
+   */
+  readonly planFingerprint?: string | undefined;
 }
 
 export interface PermissionRequest {
