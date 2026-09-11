@@ -9,3 +9,4 @@ export * from "./ProductRunLive.ts";
 export * from "./Coordinator.ts";
 export * from "./CoordinatorLive.ts";
 export * from "./coordinatorPrompt.ts";
+export * from "./RunEventConsumer.ts";

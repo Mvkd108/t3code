@@ -50,6 +50,10 @@
     "./coordinatorPrompt": {
       "types": "./src/coordinatorPrompt.ts",
       "import": "./src/coordinatorPrompt.ts"
+    },
+    "./RunEventConsumer": {
+      "types": "./src/RunEventConsumer.ts",
+      "import": "./src/RunEventConsumer.ts"
     }
   },
   "scripts": {

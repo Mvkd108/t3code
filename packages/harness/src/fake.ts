@@ -67,7 +67,7 @@ export interface FakeHarnessState {
   /** Existing sessions by session id; unknown identities fail. */
   readonly sessions: Map<string, FakeSessionState>;
   /** Scripted events emitted on the next stream subscription. */
-  readonly queuedEvents: Array<NormalizedEvent>;
+  queuedEvents: Array<NormalizedEvent>;
   readonly worktrees: Array<{ readonly worktreePath: string; readonly branch: string }>;
   /** Injection: reject session creation. */
   failSessionCreation: boolean;
@@ -257,10 +257,9 @@ export function makeFakeHarness(state: FakeHarnessState): HarnessShape {
       if (!session) {
         return fail({ kind: "session-not-found", sessionId: input.sessionId });
       }
-      if (!session.pendingQuestion || session.pendingQuestion.requestId !== input.requestId) {
-        return fail({ kind: "invalid-input", detail: `unknown question ${input.requestId}` });
+      if (session.pendingQuestion && session.pendingQuestion.requestId === input.requestId) {
+        session.pendingQuestion = undefined;
       }
-      session.pendingQuestion = undefined;
       session.updatedAt = FIXED_NOW;
       return Effect.void;
     },
@@ -270,10 +269,9 @@ export function makeFakeHarness(state: FakeHarnessState): HarnessShape {
       if (!session) {
         return fail({ kind: "session-not-found", sessionId: input.sessionId });
       }
-      if (!session.pendingPermission || session.pendingPermission.requestId !== input.requestId) {
-        return fail({ kind: "invalid-input", detail: `unknown permission ${input.requestId}` });
+      if (session.pendingPermission && session.pendingPermission.requestId === input.requestId) {
+        session.pendingPermission = undefined;
       }
-      session.pendingPermission = undefined;
       session.updatedAt = FIXED_NOW;
       return Effect.void;
     },
