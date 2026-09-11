@@ -400,13 +400,16 @@ const KNOWN_ROLES = new Set(DEFAULT_AGENT_PROFILES.map((profile) => profile.id))
  * Convert a validated proposal into a `StructuredPlan`. Resolution against the
  * server-derived catalogue never silently substitutes a model; the exact
  * requested provider/model is preserved. The resulting plan is a draft that
- * requires the existing approval gate before dispatch.
+ * requires the existing approval gate before dispatch. Every step carries the
+ * conversation's projectId so dispatch can create a harness session bound to
+ * the project workspace.
  */
 export function proposalToStructuredPlan(
   proposal: CoordinatorProposal,
   catalogue: ProviderCatalogue,
   planId: string,
   now: string,
+  projectId: string,
 ): Result.Result<StructuredPlan, ProposalConversionError> {
   if (proposal.steps.length === 0) {
     return Result.fail({ kind: "no-steps" });
@@ -441,6 +444,7 @@ export function proposalToStructuredPlan(
     const target: ResolvedExecutionTarget = {
       ...resolved.success,
       agentProfile: step.role,
+      projectId,
       worktreePolicy,
     };
     for (const permission of step.permissions) {

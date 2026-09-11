@@ -246,7 +246,13 @@ const makeCoordinator = Effect.gen(function* () {
         Effect.mapError((error) => harnessError("discover-providers", error)),
       );
       const planId = `plan-${conversation.conversationId}-${history.length + 1}`;
-      const converted = proposalToStructuredPlan(output.proposal, catalogue, planId, now);
+      const converted = proposalToStructuredPlan(
+        output.proposal,
+        catalogue,
+        planId,
+        now,
+        conversation.projectId,
+      );
       if (Result.isFailure(converted)) {
         state = "needs-input";
         rejection = `the coordinator proposed an unsupported plan (${converted.failure.kind})`;

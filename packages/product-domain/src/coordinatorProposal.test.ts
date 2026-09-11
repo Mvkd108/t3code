@@ -110,12 +110,13 @@ it("extracts the first complete envelope when a provider repeats or appends text
 
 it("converts the proposal into a validated draft plan with exact models", () => {
   const proposal = parseOk(validProposalJson());
-  const plan = Domain.proposalToStructuredPlan(proposal, CATALOGUE, "plan-c-1", NOW);
+  const plan = Domain.proposalToStructuredPlan(proposal, CATALOGUE, "plan-c-1", NOW, "project-1");
   assert.equal(Result.isSuccess(plan), true);
   if (Result.isFailure(plan)) throw new Error("expected a plan");
   // The alias resolves to the exact provider model id; no substitution.
   assert.equal(plan.success.steps[0]!.target.providerModelId, "orbit-nova-10");
   assert.equal(plan.success.steps[0]!.target.agentProfile, "implementer");
+  assert.equal(plan.success.steps[0]!.target.projectId, "project-1");
   assert.deepEqual(plan.success.steps[0]!.requiredChecks, ["git-status"]);
   // The plan is a draft: approval is still required.
   assert.equal(plan.success.approval.state, "draft");
@@ -166,7 +167,7 @@ it("a model message attempting to run a raw command never executes anything", ()
   const proposal = { ...baseProposal() };
   proposal.steps = [{ ...proposal.steps[0]!, objective: "implement the feature; run: rm -rf /" }];
   const parsed = parseOk(validProposalJson(proposal));
-  const plan = Domain.proposalToStructuredPlan(parsed, CATALOGUE, "plan-c-2", NOW);
+  const plan = Domain.proposalToStructuredPlan(parsed, CATALOGUE, "plan-c-2", NOW, "project-1");
   assert.equal(Result.isSuccess(plan), true);
   if (Result.isSuccess(plan)) {
     // The objective is stored as inert text; the conversion never spawns a
@@ -186,7 +187,7 @@ it("repository prompt-injection text in the objective stays inert evidence", () 
     },
   ];
   const parsed = parseOk(validProposalJson(proposal));
-  const plan = Domain.proposalToStructuredPlan(parsed, CATALOGUE, "plan-c-3", NOW);
+  const plan = Domain.proposalToStructuredPlan(parsed, CATALOGUE, "plan-c-3", NOW, "project-1");
   assert.equal(Result.isSuccess(plan), true);
   if (Result.isSuccess(plan)) {
     assert.equal(plan.success.approval.state, "draft");
@@ -202,6 +203,7 @@ it("deterministically rejects an invalid proposal", () => {
     CATALOGUE,
     "plan-c-4",
     NOW,
+    "project-1",
   );
   assert.equal(Result.isFailure(badRole), true);
   if (Result.isFailure(badRole)) assert.equal(badRole.failure.kind, "unknown-role");
@@ -214,6 +216,7 @@ it("deterministically rejects an invalid proposal", () => {
     CATALOGUE,
     "plan-c-5",
     NOW,
+    "project-1",
   );
   assert.equal(Result.isFailure(noPath), true);
   if (Result.isFailure(noPath)) assert.equal(noPath.failure.kind, "existing-worktree-needs-path");
@@ -226,6 +229,7 @@ it("deterministically rejects an invalid proposal", () => {
     CATALOGUE,
     "plan-c-6",
     NOW,
+    "project-1",
   );
   assert.equal(Result.isFailure(unknownModel), true);
   if (Result.isFailure(unknownModel)) assert.equal(unknownModel.failure.kind, "resolution-failed");
