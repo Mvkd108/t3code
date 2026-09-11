@@ -30,6 +30,14 @@
     "./http": {
       "types": "./src/http.ts",
       "import": "./src/http.ts"
+    },
+    "./ProductRun": {
+      "types": "./src/ProductRun.ts",
+      "import": "./src/ProductRun.ts"
+    },
+    "./ProductRunLive": {
+      "types": "./src/ProductRunLive.ts",
+      "import": "./src/ProductRunLive.ts"
     }
   },
   "scripts": {
@@ -37,6 +45,7 @@
     "test": "vp test run"
   },
   "dependencies": {
+    "@review-workspace-next/harness": "workspace:*",
     "@review-workspace-next/product-domain": "workspace:*",
     "@t3tools/contracts": "workspace:*",
     "effect": "catalog:"

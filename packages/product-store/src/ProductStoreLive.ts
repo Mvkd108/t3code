@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import {
+  applyApproval,
   canonicalPath,
   type HumanAcceptance,
   type PlanApproval,
@@ -26,9 +27,16 @@ import {
   type VerificationEvidence,
   type WorktreeLease,
 } from "@review-workspace-next/product-domain";
+import type { NormalizedEvent } from "@review-workspace-next/harness";
 
 import { runProductStoreMigrations } from "./migrations.ts";
-import { ProductStore, type DispatchRecord, type ProductStoreShape } from "./ProductStore.ts";
+import {
+  ProductStore,
+  type ApprovalError,
+  type DispatchRecord,
+  type ProductRunRecord,
+  type ProductStoreShape,
+} from "./ProductStore.ts";
 import { ProductStoreDecodeError, ProductStoreError } from "./errors.ts";
 
 const toSqlError = (operation: string) => (cause: unknown) =>
@@ -172,6 +180,53 @@ const RunIdRequest = Schema.Struct({ runId: Schema.String });
 const WorktreeRequest = Schema.Struct({ worktreePath: Schema.String });
 const LeaseIdRequest = Schema.Struct({ leaseId: Schema.String });
 const DispatchKeyRequest = Schema.Struct({ runId: Schema.String, stepId: Schema.String });
+
+const RunRow = Schema.Struct({
+  runId: Schema.String,
+  planId: Schema.String,
+  stepId: Schema.String,
+  planFingerprint: Schema.String,
+  commandId: Schema.String,
+  projectId: Schema.NullOr(Schema.String),
+  harnessSessionId: Schema.NullOr(Schema.String),
+  worktreePath: Schema.String,
+  providerInstanceId: Schema.String,
+  providerModelId: Schema.String,
+  message: Schema.String,
+  state: Schema.String,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+  terminalAt: Schema.NullOr(Schema.String),
+  errorDetail: Schema.NullOr(Schema.String),
+});
+
+const RunEventRow = Schema.Struct({
+  eventId: Schema.String,
+  runId: Schema.String,
+  eventJson: Schema.fromJsonString(Schema.Unknown),
+  occurredAt: Schema.String,
+});
+
+function toRunRecord(row: Schema.Schema.Type<typeof RunRow>): ProductRunRecord {
+  return {
+    runId: row.runId,
+    planId: row.planId,
+    stepId: row.stepId,
+    planFingerprint: row.planFingerprint,
+    commandId: row.commandId,
+    ...(row.projectId !== null ? { projectId: row.projectId } : {}),
+    ...(row.harnessSessionId !== null ? { harnessSessionId: row.harnessSessionId } : {}),
+    worktreePath: row.worktreePath,
+    providerInstanceId: row.providerInstanceId,
+    providerModelId: row.providerModelId,
+    message: row.message,
+    state: row.state as ProductRunRecord["state"],
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    ...(row.terminalAt !== null ? { terminalAt: row.terminalAt } : {}),
+    ...(row.errorDetail !== null ? { errorDetail: row.errorDetail } : {}),
+  };
+}
 
 function toWorktreeLease(row: Schema.Schema.Type<typeof LeaseRow>): WorktreeLease {
   return {
@@ -420,6 +475,135 @@ const makeProductStore = Effect.gen(function* () {
           WHERE run_id = ${row.runId} AND step_id = ${row.stepId}`,
   });
 
+  const insertRun = SqlSchema.void({
+    Request: Schema.Struct({
+      runId: Schema.String,
+      planId: Schema.String,
+      stepId: Schema.String,
+      planFingerprint: Schema.String,
+      commandId: Schema.String,
+      projectId: Schema.NullOr(Schema.String),
+      harnessSessionId: Schema.NullOr(Schema.String),
+      worktreePath: Schema.String,
+      providerInstanceId: Schema.String,
+      providerModelId: Schema.String,
+      message: Schema.String,
+      state: Schema.String,
+      createdAt: Schema.String,
+      updatedAt: Schema.String,
+      terminalAt: Schema.NullOr(Schema.String),
+      errorDetail: Schema.NullOr(Schema.String),
+    }),
+    execute: (row) =>
+      sql`INSERT INTO review_runs (run_id, plan_id, step_id, plan_fingerprint, command_id, project_id, harness_session_id, worktree_path, provider_instance_id, provider_model_id, message, state, created_at, updated_at, terminal_at, error_detail)
+          VALUES (${row.runId}, ${row.planId}, ${row.stepId}, ${row.planFingerprint}, ${row.commandId}, ${row.projectId}, ${row.harnessSessionId}, ${row.worktreePath}, ${row.providerInstanceId}, ${row.providerModelId}, ${row.message}, ${row.state}, ${row.createdAt}, ${row.updatedAt}, ${row.terminalAt}, ${row.errorDetail})
+          ON CONFLICT (run_id, step_id) DO UPDATE SET
+            project_id = excluded.project_id,
+            harness_session_id = excluded.harness_session_id,
+            state = excluded.state,
+            updated_at = excluded.updated_at,
+            terminal_at = excluded.terminal_at,
+            error_detail = excluded.error_detail`,
+  });
+
+  const findRun = SqlSchema.findOneOption({
+    Request: DispatchKeyRequest,
+    Result: RunRow,
+    execute: ({ runId, stepId }) =>
+      sql`SELECT run_id AS "runId", plan_id AS "planId", step_id AS "stepId",
+                 plan_fingerprint AS "planFingerprint", command_id AS "commandId",
+                 project_id AS "projectId", harness_session_id AS "harnessSessionId",
+                 worktree_path AS "worktreePath",
+                 provider_instance_id AS "providerInstanceId", provider_model_id AS "providerModelId",
+                 message, state, created_at AS "createdAt", updated_at AS "updatedAt",
+                 terminal_at AS "terminalAt", error_detail AS "errorDetail"
+          FROM review_runs WHERE run_id = ${runId} AND step_id = ${stepId}`,
+  });
+
+  const listInFlightRuns = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: RunRow,
+    execute: () =>
+      sql`SELECT run_id AS "runId", plan_id AS "planId", step_id AS "stepId",
+                 plan_fingerprint AS "planFingerprint", command_id AS "commandId",
+                 project_id AS "projectId", harness_session_id AS "harnessSessionId",
+                 worktree_path AS "worktreePath",
+                 provider_instance_id AS "providerInstanceId", provider_model_id AS "providerModelId",
+                 message, state, created_at AS "createdAt", updated_at AS "updatedAt",
+                 terminal_at AS "terminalAt", error_detail AS "errorDetail"
+          FROM review_runs
+          WHERE state NOT IN ('completed', 'failed', 'cancelled')
+          ORDER BY created_at ASC`,
+  });
+
+  const insertRunEvent = SqlSchema.void({
+    Request: Schema.Struct({
+      eventId: Schema.String,
+      runId: Schema.String,
+      eventJson: Schema.Unknown,
+      occurredAt: Schema.String,
+    }),
+    execute: (row) =>
+      sql`INSERT INTO review_run_events (event_id, run_id, event_json, occurred_at)
+          VALUES (${row.eventId}, ${row.runId}, ${json(row.eventJson)}, ${row.occurredAt})
+          ON CONFLICT (event_id) DO NOTHING`,
+  });
+
+  const listRunEvents = SqlSchema.findAll({
+    Request: RunIdRequest,
+    Result: RunEventRow,
+    execute: ({ runId }) =>
+      sql`SELECT event_id AS "eventId", run_id AS "runId", event_json AS "eventJson",
+                 occurred_at AS "occurredAt"
+          FROM review_run_events WHERE run_id = ${runId} ORDER BY occurred_at ASC, event_id ASC`,
+  });
+
+  const saveApprovalAtomic: ProductStoreShape["saveApprovalAtomic"] = (planId, approval, now) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const stored = yield* loadPlan({ planId });
+          if (Option.isNone(stored)) {
+            return yield* Effect.fail({
+              kind: "unknown-plan",
+              planId,
+            } satisfies ApprovalError);
+          }
+          const plan = stored.value.planJson as StructuredPlan;
+          if (plan.approval.state === approval.state) {
+            yield* saveApproval({ planId, approvalJson: approval, decidedAt: now });
+            return plan;
+          }
+          const transition = applyApproval(plan, approval, now);
+          if (!transition.ok) {
+            return yield* Effect.fail({
+              kind: "invalid-transition",
+              planId,
+              reason: transition.error.kind,
+            } satisfies ApprovalError);
+          }
+          yield* savePlan({
+            planId: transition.plan.planId,
+            planJson: transition.plan,
+            approvalState: transition.plan.approval.state,
+            createdAt: transition.plan.createdAt,
+            updatedAt: now,
+          });
+          yield* saveApproval({ planId, approvalJson: approval, decidedAt: now });
+          return transition.plan;
+        }),
+      )
+      .pipe(
+        Effect.mapError((cause) =>
+          typeof cause === "object" &&
+          cause !== null &&
+          "kind" in cause &&
+          (cause.kind === "unknown-plan" || cause.kind === "invalid-transition")
+            ? (cause as ApprovalError)
+            : toStoreError("ProductStore.saveApprovalAtomic")(cause),
+        ),
+      );
+
   // One writer per canonical worktree path: the unique partial index is the
   // durable backstop, and the pre-check returns a typed writer-held result.
   const acquireWriter: ProductStoreShape["acquireWriter"] = (worktreePath, holderId, now) =>
@@ -621,6 +805,48 @@ const makeProductStore = Effect.gen(function* () {
       listInFlightDispatches(undefined).pipe(
         Effect.map((rows) => rows.map(toDispatchRecord)),
         Effect.mapError(toSqlError("ProductStore.listInFlightDispatches")),
+      ),
+    saveApprovalAtomic,
+    saveRunState: (run) =>
+      insertRun({
+        runId: run.runId,
+        planId: run.planId,
+        stepId: run.stepId,
+        planFingerprint: run.planFingerprint,
+        commandId: run.commandId,
+        projectId: run.projectId ?? null,
+        harnessSessionId: run.harnessSessionId ?? null,
+        worktreePath: run.worktreePath,
+        providerInstanceId: run.providerInstanceId,
+        providerModelId: run.providerModelId,
+        message: run.message,
+        state: run.state,
+        createdAt: run.createdAt,
+        updatedAt: run.updatedAt,
+        terminalAt: run.terminalAt ?? null,
+        errorDetail: run.errorDetail ?? null,
+      }).pipe(Effect.mapError(toStoreError("ProductStore.saveRunState"))),
+    loadRunState: (runId, stepId) =>
+      findRun({ runId, stepId }).pipe(
+        Effect.map(Option.map(toRunRecord)),
+        Effect.mapError(toStoreError("ProductStore.loadRunState")),
+      ),
+    listInFlightRuns: () =>
+      listInFlightRuns(undefined).pipe(
+        Effect.map((rows) => rows.map(toRunRecord)),
+        Effect.mapError(toStoreError("ProductStore.listInFlightRuns")),
+      ),
+    saveRunEvent: (runId, event) =>
+      insertRunEvent({
+        eventId: event.id,
+        runId,
+        eventJson: event,
+        occurredAt: event.at,
+      }).pipe(Effect.mapError(toStoreError("ProductStore.saveRunEvent"))),
+    listRunEvents: (runId) =>
+      listRunEvents({ runId }).pipe(
+        Effect.map((rows) => rows.map((row) => row.eventJson as NormalizedEvent)),
+        Effect.mapError(toStoreError("ProductStore.listRunEvents")),
       ),
   };
 

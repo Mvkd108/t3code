@@ -38,6 +38,8 @@
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
+    "@review-workspace-next/harness": "workspace:*",
+    "@review-workspace-next/harness-t3": "workspace:*",
     "@review-workspace-next/product-domain": "workspace:*",
     "@review-workspace-next/product-store": "workspace:*",
     "@t3tools/contracts": "workspace:*",

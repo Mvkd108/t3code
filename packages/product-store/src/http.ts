@@ -73,6 +73,7 @@ export const PlanApprovalWire = Schema.Struct({
   rejectionReason: Schema.optional(Schema.String),
   revisionOf: Schema.optional(Schema.String),
   revisedAt: Schema.optional(Schema.String),
+  planFingerprint: Schema.optional(Schema.String),
 });
 
 export const StructuredPlanWire = Schema.Struct({
@@ -215,6 +216,147 @@ export const ReconcileResultWire = Schema.Struct({
     }),
   ),
 });
+
+// ---- Run surface wire schemas ----
+
+export const RunStateWire = Schema.Struct({
+  runId: Schema.String,
+  planId: Schema.String,
+  stepId: Schema.String,
+  commandId: Schema.String,
+  projectId: Schema.optional(Schema.String),
+  harnessSessionId: Schema.optional(Schema.String),
+  worktreePath: Schema.String,
+  providerInstanceId: Schema.String,
+  providerModelId: Schema.String,
+  message: Schema.String,
+  state: Schema.Union([
+    Schema.Literal("prepared"),
+    Schema.Literal("dispatching"),
+    Schema.Literal("accepted"),
+    Schema.Literal("running"),
+    Schema.Literal("blocked-on-question"),
+    Schema.Literal("blocked-on-permission"),
+    Schema.Literal("needs-recovery-decision"),
+    Schema.Literal("completed"),
+    Schema.Literal("failed"),
+    Schema.Literal("cancelled"),
+  ]),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+  terminalAt: Schema.optional(Schema.String),
+  errorDetail: Schema.optional(Schema.String),
+});
+
+const NormalizedEventBase = Schema.Struct({
+  id: Schema.String,
+  at: Schema.String,
+  sessionId: Schema.String,
+});
+
+export const NormalizedEventWire = Schema.Union([
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("session-created"),
+    providerInstanceId: Schema.String,
+    providerModelId: Schema.String,
+    worktreePath: Schema.String,
+  }),
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("message-accepted"),
+    operationId: Schema.String,
+  }),
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("activity"),
+    summary: Schema.String,
+    tone: Schema.Union([
+      Schema.Literal("info"),
+      Schema.Literal("tool"),
+      Schema.Literal("approval"),
+      Schema.Literal("error"),
+    ]),
+  }),
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("assistant-message"),
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("tool-activity"),
+    summary: Schema.String,
+  }),
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("question"),
+    requestId: Schema.String,
+    prompt: Schema.String,
+  }),
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("permission-request"),
+    requestId: Schema.String,
+    permission: Schema.String,
+    justification: Schema.optional(Schema.String),
+    options: Schema.Array(
+      Schema.Struct({
+        decision: Schema.String,
+        label: Schema.optional(Schema.String),
+      }),
+    ),
+  }),
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("warning"),
+    message: Schema.String,
+  }),
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("failed"),
+    error: Schema.String,
+  }),
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("cancelled"),
+    reason: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("completed"),
+  }),
+]);
+
+export const RunSummaryWire = Schema.Struct({
+  run: RunStateWire,
+  events: Schema.Array(NormalizedEventWire),
+});
+
+export const StartRunRequestWire = Schema.Struct({
+  planId: Schema.String,
+  stepId: Schema.String,
+  commandId: Schema.String,
+  projectId: Schema.optional(Schema.String),
+});
+
+export const AnswerQuestionRequestWire = Schema.Struct({
+  requestId: Schema.String,
+  answer: Schema.Unknown,
+});
+
+export const AnswerPermissionRequestWire = Schema.Struct({
+  requestId: Schema.String,
+  decision: Schema.String,
+});
+
+export const ReconcileRunsWire = Schema.Array(
+  Schema.Struct({
+    runId: Schema.String,
+    stepId: Schema.String,
+    state: RunStateWire.fields.state,
+  }),
+);
 
 // ---- Product HTTP errors ----
 
@@ -368,6 +510,53 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
   .add(
     HttpApiEndpoint.get("reconcile", "/api/product/reconcile", {
       success: ReconcileResultWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("startRun", "/api/product/runs/start", {
+      payload: StartRunRequestWire,
+      success: RunSummaryWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("getRun", "/api/product/runs/:planId/:stepId", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      success: RunSummaryWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("answerQuestion", "/api/product/runs/:planId/:stepId/question/answer", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      payload: AnswerQuestionRequestWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "answerPermission",
+      "/api/product/runs/:planId/:stepId/permission/answer",
+      {
+        params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+        payload: AnswerPermissionRequestWire,
+        success: Schema.Void,
+        error: ProductHttpErrors,
+      },
+    ).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("cancelRun", "/api/product/runs/:planId/:stepId/cancel", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("reconcileRuns", "/api/product/runs/reconcile", {
+      success: ReconcileRunsWire,
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}

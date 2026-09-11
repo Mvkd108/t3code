@@ -1,10 +1,12 @@
 /**
- * Product HTTP handlers: the durable plan/approval/dispatch flow over real
- * HTTP, backed by `ProductStore` + `ProductDispatch`.
+ * Product HTTP handlers: the durable plan/approval/run flow over real HTTP,
+ * backed by `ProductStore`, `ProductDispatch`, and `ProductRun` over the
+ * provider-neutral `Harness` contract.
  *
  * Handlers require the `AuthOrchestrationReadScope` / `AuthOrchestrationOperateScope`
- * scopes, reusing the host's authenticated-request helpers, so the product
- * surface is reachable only by an authenticated operator.
+ * scopes, reusing the host's authenticated-request helpers. Everything that
+ * authorizes execution is server-derived; the harness catalogue is the only
+ * source of provider/model truth.
  */
 
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts";
@@ -13,7 +15,8 @@ import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
 
 import { annotateEnvironmentRequest, requireEnvironmentScope } from "../auth/http.ts";
-import { ProductDispatch, ProductStore } from "@review-workspace-next/product-store";
+import { ProductDispatch, ProductRun, ProductStore } from "@review-workspace-next/product-store";
+import { Harness } from "@review-workspace-next/harness";
 import {
   ProductHttpApi,
   ProductHttpConflictError,
@@ -32,10 +35,11 @@ import * as Domain from "@review-workspace-next/product-domain";
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
-type ProductDispatchHttpFailure =
+type ProductHttpFailure =
   | ProductHttpValidationError
   | ProductHttpConflictError
-  | ProductHttpInternalError;
+  | ProductHttpInternalError
+  | ProductHttpNotFoundError;
 
 const validation = (message: string): ProductHttpValidationError =>
   new ProductHttpValidationError({ code: "product_invalid_request", message });
@@ -54,7 +58,7 @@ const failInternal = (operation: string, cause: unknown) =>
     Effect.andThen(() => Effect.fail(internal(operation))),
   );
 
-const failDispatch = (error: unknown): Effect.Effect<never, ProductDispatchHttpFailure> => {
+const failDispatch = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
   if (typeof error === "object" && error !== null && "kind" in error) {
     const kind = (error as { kind: unknown }).kind;
     if (typeof kind === "string") {
@@ -79,12 +83,63 @@ const failDispatch = (error: unknown): Effect.Effect<never, ProductDispatchHttpF
   );
 };
 
+const failRun = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
+  if (typeof error === "object" && error !== null && "kind" in error) {
+    const kind = (error as { kind: unknown }).kind;
+    if (typeof kind === "string") {
+      switch (kind) {
+        case "unknown-plan":
+        case "unknown-step":
+        case "unapproved":
+        case "stale-approval":
+        case "invalid-plan":
+        case "target-invalid":
+        case "dependency-incomplete":
+        case "worktree-required":
+        case "project-required":
+          return Effect.fail(validation(`run refused: ${kind}`));
+        case "run-not-found":
+          return Effect.fail(notFound("run"));
+        case "lease-held":
+          return Effect.fail(conflict("lease-held"));
+        case "already-dispatched":
+          return Effect.fail(conflict("already-dispatched"));
+        case "duplicate-command":
+          return Effect.fail(conflict("duplicate-command"));
+        case "harness-failed":
+          return Effect.logError("product run harness operation failed", { error }).pipe(
+            Effect.andThen(() => Effect.fail(internal("product.run.harness"))),
+          );
+      }
+    }
+  }
+  return Effect.logError("product run operation failed", { error }).pipe(
+    Effect.andThen(() => Effect.fail(internal("product.run"))),
+  );
+};
+
+const failApproval = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
+  if (typeof error === "object" && error !== null && "kind" in error) {
+    const kind = (error as { kind: unknown }).kind;
+    if (kind === "unknown-plan") {
+      return Effect.fail(notFound("plan"));
+    }
+    if (kind === "invalid-transition") {
+      const reason = "reason" in error ? String((error as { reason: unknown }).reason) : "invalid";
+      return Effect.fail(validation(`approval transition refused: ${reason}`));
+    }
+  }
+  return failInternal("product.saveApproval", error);
+};
+
 export const productHttpApiLayer = HttpApiBuilder.group(
   ProductHttpApi,
   "product",
   Effect.fnUntraced(function* (handlers) {
     const store = yield* ProductStore;
     const dispatch = yield* ProductDispatch;
+    const productRun = yield* ProductRun;
+    const harness = yield* Harness;
 
     return handlers
       .handle(
@@ -118,26 +173,38 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
           const now = yield* nowIso;
           const approval = args.payload as PlanApproval;
-          // Persist the approval record, then apply the decision to the stored
-          // plan so dispatch validates against the embedded approval state.
-          yield* store
-            .saveApproval(args.params.planId, approval, now)
-            .pipe(Effect.catch((cause) => failInternal("product.saveApproval", cause)));
           const stored = yield* store
             .loadPlan(args.params.planId)
             .pipe(Effect.catch((cause) => failInternal("product.saveApproval", cause)));
           if (stored._tag === "None") {
             return yield* notFound("plan");
           }
-          if (approval.state !== stored.value.approval.state) {
-            const transition = Domain.applyApproval(stored.value, approval, now);
-            if (!transition.ok) {
-              return yield* validation(`approval transition refused: ${transition.error.kind}`);
+          if (approval.state === "approved") {
+            // The operator must approve the exact plan they reviewed.
+            const fingerprint = Domain.computePlanFingerprint(stored.value);
+            if (
+              approval.planFingerprint !== undefined &&
+              approval.planFingerprint !== fingerprint
+            ) {
+              return yield* validation("approval fingerprint does not match the stored plan");
             }
-            yield* store
-              .savePlan(transition.plan)
-              .pipe(Effect.catch((cause) => failInternal("product.saveApproval", cause)));
+            // Resolved targets must still be valid in the server catalogue.
+            const catalogue = yield* harness.discoverProviders.pipe(
+              Effect.catch((cause) => failInternal("product.saveApproval.catalogue", cause)),
+            );
+            const targetErrors = Domain.validatePlanTargetsAgainstCatalogue(
+              stored.value,
+              catalogue,
+            );
+            if (targetErrors.length > 0) {
+              return yield* validation(
+                `approval refused: targets are no longer valid (${targetErrors[0]!.kind})`,
+              );
+            }
           }
+          yield* store
+            .saveApprovalAtomic(args.params.planId, approval, now)
+            .pipe(Effect.catch((error) => failApproval(error)));
         }),
       )
       .handle(
@@ -270,6 +337,91 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           return yield* dispatch
             .reconcile()
             .pipe(Effect.catch((cause) => failInternal("product.reconcile", cause)));
+        }),
+      )
+      .handle(
+        "startRun",
+        Effect.fn("product.startRun")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          return yield* productRun
+            .startRun({
+              planId: args.payload.planId,
+              stepId: args.payload.stepId,
+              commandId: args.payload.commandId,
+              ...(args.payload.projectId !== undefined
+                ? { projectId: args.payload.projectId }
+                : {}),
+              now,
+            })
+            .pipe(Effect.catch((error) => failRun(error)));
+        }),
+      )
+      .handle(
+        "getRun",
+        Effect.fn("product.getRun")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const summary = yield* productRun
+            .getRun({ runId: args.params.planId, stepId: args.params.stepId })
+            .pipe(Effect.catch((cause) => failInternal("product.getRun", cause)));
+          if (summary._tag === "None") {
+            return yield* notFound("run");
+          }
+          return summary.value;
+        }),
+      )
+      .handle(
+        "answerQuestion",
+        Effect.fn("product.answerQuestion")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          yield* productRun
+            .answerQuestion({
+              runId: args.params.planId,
+              stepId: args.params.stepId,
+              requestId: args.payload.requestId,
+              answer: args.payload.answer,
+            })
+            .pipe(Effect.catch((error) => failRun(error)));
+        }),
+      )
+      .handle(
+        "answerPermission",
+        Effect.fn("product.answerPermission")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          yield* productRun
+            .answerPermission({
+              runId: args.params.planId,
+              stepId: args.params.stepId,
+              requestId: args.payload.requestId,
+              decision: args.payload.decision,
+            })
+            .pipe(Effect.catch((error) => failRun(error)));
+        }),
+      )
+      .handle(
+        "cancelRun",
+        Effect.fn("product.cancelRun")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          yield* productRun
+            .cancelRun({ runId: args.params.planId, stepId: args.params.stepId, now })
+            .pipe(Effect.catch((error) => failRun(error)));
+        }),
+      )
+      .handle(
+        "reconcileRuns",
+        Effect.fn("product.reconcileRuns")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const now = yield* nowIso;
+          return yield* productRun
+            .reconcile(now)
+            .pipe(Effect.catch((cause) => failInternal("product.reconcileRuns", cause)));
         }),
       );
   }),

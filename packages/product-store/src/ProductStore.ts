@@ -21,7 +21,55 @@ import type {
   VerificationEvidence,
   WorktreeLease,
 } from "@review-workspace-next/product-domain";
+import type { NormalizedEvent } from "@review-workspace-next/harness";
 import type { ProductStoreFailure } from "./errors.ts";
+
+/**
+ * Dispatch state machine for a run of one approved step.
+ *
+ * "completed" means the provider turn ended. It must never imply review
+ * passed, checks passed, merge readiness, or human acceptance.
+ */
+export type ProductRunState =
+  | "prepared"
+  | "dispatching"
+  | "accepted"
+  | "running"
+  | "blocked-on-question"
+  | "blocked-on-permission"
+  | "needs-recovery-decision"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export const TERMINAL_RUN_STATES: ReadonlySet<ProductRunState> = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+]);
+
+export interface ProductRunRecord {
+  readonly runId: string;
+  readonly planId: string;
+  readonly stepId: string;
+  readonly planFingerprint: string;
+  readonly commandId: string;
+  readonly projectId?: string | undefined;
+  readonly harnessSessionId?: string | undefined;
+  readonly worktreePath: string;
+  readonly providerInstanceId: string;
+  readonly providerModelId: string;
+  readonly message: string;
+  readonly state: ProductRunState;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly terminalAt?: string | undefined;
+  readonly errorDetail?: string | undefined;
+}
+
+export type ApprovalError =
+  | { readonly kind: "unknown-plan"; readonly planId: string }
+  | { readonly kind: "invalid-transition"; readonly planId: string; readonly reason: string };
 
 export interface DispatchRecord {
   readonly runId: string;
@@ -36,7 +84,7 @@ export interface DispatchRecord {
   /** Writer lease held for this dispatch, so completion can release it. */
   readonly leaseId: string;
   readonly leaseHeartbeatToken: string;
-  readonly outcomeStatus: "dispatched" | "completed" | "failed" | null;
+  readonly outcomeStatus: "dispatched" | "completed" | "failed" | "cancelled" | null;
   readonly outcomeDetail?: string | undefined;
   readonly finishedAt?: string | undefined;
 }
@@ -118,7 +166,7 @@ export interface ProductStoreShape {
   readonly markDispatchOutcome: (
     runId: string,
     stepId: string,
-    status: "completed" | "failed",
+    status: "completed" | "failed" | "cancelled",
     finishedAt: string,
     detail?: string | undefined,
   ) => Effect.Effect<void, ProductStoreFailure>;
@@ -126,6 +174,33 @@ export interface ProductStoreShape {
     ReadonlyArray<DispatchRecord>,
     ProductStoreFailure
   >;
+
+  /**
+   * Persist the plan transition and the approval record in one transaction. A
+   * failed transition leaves neither record partially updated.
+   */
+  readonly saveApprovalAtomic: (
+    planId: string,
+    approval: PlanApproval,
+    now: string,
+  ) => Effect.Effect<StructuredPlan, ApprovalError | ProductStoreFailure>;
+
+  readonly saveRunState: (run: ProductRunRecord) => Effect.Effect<void, ProductStoreFailure>;
+  readonly loadRunState: (
+    runId: string,
+    stepId: string,
+  ) => Effect.Effect<Option.Option<ProductRunRecord>, ProductStoreFailure>;
+  readonly listInFlightRuns: () => Effect.Effect<
+    ReadonlyArray<ProductRunRecord>,
+    ProductStoreFailure
+  >;
+  readonly saveRunEvent: (
+    runId: string,
+    event: NormalizedEvent,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly listRunEvents: (
+    runId: string,
+  ) => Effect.Effect<ReadonlyArray<NormalizedEvent>, ProductStoreFailure>;
 }
 
 export class ProductStore extends Context.Service<ProductStore, ProductStoreShape>()(

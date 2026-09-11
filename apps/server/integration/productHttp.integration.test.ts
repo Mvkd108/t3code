@@ -22,8 +22,13 @@ import {
   EnvironmentAuthenticatedPrincipal,
 } from "@t3tools/contracts";
 import * as Domain from "@review-workspace-next/product-domain";
-import { ProductDispatchLive, ProductStoreLive } from "@review-workspace-next/product-store";
+import {
+  ProductDispatchLive,
+  ProductRunLive,
+  ProductStoreLive,
+} from "@review-workspace-next/product-store";
 import { ProductHttpApi } from "@review-workspace-next/product-store/http";
+import { Harness, makeFakeHarness, makeFakeHarnessState } from "@review-workspace-next/harness";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -76,6 +81,35 @@ it.live("runs the durable plan/approval/dispatch flow over the product HTTP surf
         Layer.provide(productHttpApiLayer),
         Layer.provide(ProductDispatchLive),
         Layer.provide(ProductStoreLive),
+        Layer.provide(ProductRunLive.pipe(Layer.provide(ProductStoreLive))),
+        Layer.provide(
+          Layer.succeed(
+            Harness,
+            makeFakeHarness(
+              makeFakeHarnessState({
+                catalogue: [
+                  {
+                    instanceId: "codex",
+                    driver: "codex",
+                    displayName: "Codex",
+                    enabled: true,
+                    installed: true,
+                    status: "ready",
+                    capabilities: ["session-resume"],
+                    models: [
+                      {
+                        slug: "gpt-5-codex",
+                        name: "GPT-5 Codex",
+                        aliases: ["terra"],
+                        available: true,
+                      },
+                    ],
+                  },
+                ],
+              }),
+            ),
+          ),
+        ),
         Layer.provide(authenticatedAuthLayer),
       );
       const appLayer = HttpRouter.serve(routesLayer, {

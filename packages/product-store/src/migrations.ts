@@ -103,10 +103,50 @@ const createReviewStoreTables = Effect.gen(function* () {
   `;
 });
 
+const createReviewRunTables = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS review_runs (
+      run_id TEXT NOT NULL,
+      plan_id TEXT NOT NULL,
+      step_id TEXT NOT NULL,
+      plan_fingerprint TEXT NOT NULL,
+      command_id TEXT NOT NULL,
+      project_id TEXT,
+      harness_session_id TEXT,
+      worktree_path TEXT NOT NULL,
+      provider_instance_id TEXT NOT NULL,
+      provider_model_id TEXT NOT NULL,
+      message TEXT NOT NULL,
+      state TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      terminal_at TEXT,
+      error_detail TEXT,
+      PRIMARY KEY (run_id, step_id)
+    )
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS review_run_events (
+      event_id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      event_json TEXT NOT NULL,
+      occurred_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS idx_review_run_events_run_id
+    ON review_run_events(run_id)
+  `;
+});
+
 export const runProductStoreMigrations = Effect.fn(function* () {
   yield* Migrator.make({})({
     loader: Migrator.fromRecord({
       "1_CreateReviewStore": createReviewStoreTables,
+      "2_CreateReviewRuns": createReviewRunTables,
     }),
     table: REVIEW_MIGRATION_TABLE,
   });

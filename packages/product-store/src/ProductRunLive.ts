@@ -1,0 +1,678 @@
+/**
+ * ProductRunLive: the production dispatch execution service over
+ * `ProductStore` and the provider-neutral `Harness` contract.
+ *
+ * startRun validates the stored approved plan (approval, fingerprint, current
+ * catalogue, dependencies), acquires the durable writer lease, records the
+ * dispatch intent, creates the harness session, and sends the exact approved
+ * message with a stable operation identity. refreshRun reconciles the durable
+ * run state against the harness session after a restart and releases the lease
+ * only on a proven terminal state.
+ */
+
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+
+import {
+  DEFAULT_AGENT_PROFILES,
+  canonicalPath,
+  computePlanFingerprint,
+  validatePlan,
+  validatePlanTargetsAgainstCatalogue,
+} from "@review-workspace-next/product-domain";
+import { Harness } from "@review-workspace-next/harness";
+import type {
+  HarnessError,
+  NormalizedEvent,
+  ProviderCatalogue,
+} from "@review-workspace-next/harness";
+import type { HarnessSessionSnapshot } from "@review-workspace-next/harness";
+
+import {
+  ProductStore,
+  TERMINAL_RUN_STATES,
+  type ProductRunRecord,
+  type ProductRunState,
+} from "./ProductStore.ts";
+import type { ProductStoreFailure } from "./errors.ts";
+import {
+  ProductRun,
+  type ProductRunError,
+  type ProductRunShape,
+  type RunKey,
+  type RunSummary,
+  type StartRunInput,
+} from "./ProductRun.ts";
+
+const POLICY_AGENT_PROFILES = new Set(DEFAULT_AGENT_PROFILES.map((profile) => profile.id));
+
+function harnessError(operation: string, error: HarnessError): ProductRunError {
+  return {
+    kind: "harness-failed",
+    operation,
+    detail: `${error.kind}${
+      "detail" in error && error.detail !== undefined ? `: ${error.detail}` : ""
+    }`,
+  };
+}
+
+function capabilitiesMapFromCatalogue(
+  catalogue: ProviderCatalogue,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  return new Map(
+    catalogue.map((provider) => [provider.instanceId, new Set(provider.capabilities ?? [])]),
+  );
+}
+
+function siblingWorktreePath(root: string, suffix: string): string {
+  return `${root.replace(/[\\/]+$/u, "")}-worktree-${suffix}`;
+}
+
+function runSummary(run: ProductRunRecord, events: ReadonlyArray<NormalizedEvent>): RunSummary {
+  return { run, events };
+}
+
+function withState(
+  record: ProductRunRecord,
+  patch: Partial<
+    Pick<
+      ProductRunRecord,
+      "state" | "updatedAt" | "errorDetail" | "harnessSessionId" | "terminalAt"
+    >
+  >,
+): ProductRunRecord {
+  return { ...record, ...patch };
+}
+
+function sessionCreatedEvent(
+  record: ProductRunRecord,
+  sessionId: string,
+  at: string,
+): NormalizedEvent {
+  return {
+    kind: "session-created",
+    id: `session-created:${sessionId}`,
+    at,
+    sessionId,
+    providerInstanceId: record.providerInstanceId,
+    providerModelId: record.providerModelId,
+    worktreePath: record.worktreePath,
+  };
+}
+
+function messageAcceptedEvent(
+  record: ProductRunRecord,
+  sessionId: string,
+  at: string,
+): NormalizedEvent {
+  return {
+    kind: "message-accepted",
+    id: `message-accepted:${record.commandId}`,
+    at,
+    sessionId,
+    operationId: record.commandId,
+  };
+}
+
+function terminalEvent(
+  record: ProductRunRecord,
+  terminal: NonNullable<HarnessSessionSnapshot["latestTurn"]>,
+): NormalizedEvent {
+  const sessionId = record.harnessSessionId ?? record.runId;
+  switch (terminal.state) {
+    case "completed":
+      return { kind: "completed", id: `completed:${terminal.turnId}`, at: terminal.at, sessionId };
+    case "failed":
+      return {
+        kind: "failed",
+        id: `failed:${terminal.turnId}`,
+        at: terminal.at,
+        sessionId,
+        error: terminal.error ?? "provider turn failed",
+      };
+    case "cancelled":
+      return {
+        kind: "cancelled",
+        id: `cancelled:${terminal.turnId}`,
+        at: terminal.at,
+        sessionId,
+      };
+  }
+}
+
+const makeProductRun = Effect.gen(function* () {
+  const store = yield* ProductStore;
+  const harness = yield* Harness;
+
+  const loadApprovedStep = Effect.fn("product.loadApprovedStep")(function* (
+    planId: string,
+    stepId: string,
+  ) {
+    const stored = yield* store.loadPlan(planId);
+    if (Option.isNone(stored)) {
+      return yield* Effect.fail({ kind: "unknown-plan", planId } as const);
+    }
+    const plan = stored.value;
+    if (plan.approval.state !== "approved") {
+      return yield* Effect.fail({ kind: "unapproved", planId: plan.planId } as const);
+    }
+    const approval = yield* store.loadApproval(plan.planId);
+    const fingerprint = computePlanFingerprint(plan);
+    if (Option.isNone(approval) || approval.value.planFingerprint !== fingerprint) {
+      return yield* Effect.fail({ kind: "stale-approval", planId: plan.planId } as const);
+    }
+    const step = plan.steps.find((candidate) => candidate.id === stepId);
+    if (!step) {
+      return yield* Effect.fail({ kind: "unknown-step", stepId } as const);
+    }
+    return { plan, step, fingerprint };
+  });
+
+  const assertTargetsAndStructure = Effect.fn("product.assertTargetsAndStructure")(function* (
+    planId: string,
+    stepId: string,
+  ) {
+    const loaded = yield* loadApprovedStep(planId, stepId);
+    const { plan, step, fingerprint } = loaded;
+    const catalogue = yield* harness.discoverProviders.pipe(
+      Effect.mapError((error) => harnessError("discover-providers", error)),
+    );
+    const targetErrors = validatePlanTargetsAgainstCatalogue(plan, catalogue);
+    if (targetErrors.length > 0) {
+      return yield* Effect.fail({
+        kind: "target-invalid",
+        planId,
+        errors: targetErrors,
+      } as const);
+    }
+    const structural = validatePlan(plan, {
+      agentProfiles: POLICY_AGENT_PROFILES,
+      capabilities: capabilitiesMapFromCatalogue(catalogue),
+    }).filter((error) => error.kind !== "unapproved");
+    if (structural.length > 0) {
+      return yield* Effect.fail({ kind: "invalid-plan", planId, errors: structural } as const);
+    }
+    return { plan, step, fingerprint, catalogue };
+  });
+
+  const assertDependencies = Effect.fn("product.assertDependencies")(function* (
+    planId: string,
+    stepId: string,
+    dependencies: ReadonlyArray<string>,
+  ) {
+    const incomplete: Array<string> = [];
+    for (const dependency of dependencies) {
+      const run = yield* store.loadRunState(planId, dependency);
+      if (Option.isNone(run) || !TERMINAL_RUN_STATES.has(run.value.state)) {
+        incomplete.push(dependency);
+      }
+    }
+    if (incomplete.length > 0) {
+      return yield* Effect.fail({
+        kind: "dependency-incomplete",
+        stepId,
+        dependencies: incomplete,
+      } as const);
+    }
+  });
+
+  const resolveWorktree = Effect.fn("product.resolveWorktree")(function* (
+    planId: string,
+    stepId: string,
+    projectId: string | undefined,
+  ) {
+    const loaded = yield* loadApprovedStep(planId, stepId);
+    const step = loaded.step;
+    if (step.target.worktreePolicy.mode === "existing") {
+      const path = canonicalPath(step.target.worktreePolicy.worktreePath);
+      if (!path) {
+        return yield* Effect.fail({ kind: "worktree-required", stepId } as const);
+      }
+      return { worktreePath: path };
+    }
+    if (!projectId) {
+      return yield* Effect.fail({
+        kind: "project-required",
+        detail: "an isolated-worktree step needs a validated project",
+      } as const);
+    }
+    const project = yield* harness
+      .getProject(projectId)
+      .pipe(Effect.mapError((error) => harnessError("get-project", error)));
+    if (Option.isNone(project)) {
+      return yield* Effect.fail({
+        kind: "project-required",
+        detail: `unknown project ${projectId}`,
+      } as const);
+    }
+    const allocated = siblingWorktreePath(project.value.workspaceRoot, `${planId}-${stepId}`);
+    const created = yield* harness
+      .createWorktree({
+        projectPath: project.value.workspaceRoot,
+        path: allocated,
+      })
+      .pipe(Effect.mapError((error) => harnessError("create-worktree", error)));
+    return { worktreePath: canonicalPath(created.worktreePath) };
+  });
+
+  const recordIntentAndLease = Effect.fn("product.recordIntentAndLease")(function* (
+    input: StartRunInput,
+  ) {
+    const loaded = yield* loadApprovedStep(input.planId, input.stepId);
+    const { plan, step, fingerprint } = loaded;
+    const existing = yield* store.getDispatch(plan.planId, step.id);
+    if (Option.isSome(existing)) {
+      if (existing.value.outcomeStatus === null) {
+        return yield* Effect.fail({
+          kind: "already-dispatched",
+          planId: plan.planId,
+          stepId: step.id,
+          commandId: existing.value.commandId,
+        } as const);
+      }
+      return yield* Effect.fail({
+        kind: "duplicate-command",
+        planId: plan.planId,
+        stepId: step.id,
+        commandId: existing.value.commandId,
+      } as const);
+    }
+    const { worktreePath } = yield* resolveWorktree(input.planId, input.stepId, input.projectId);
+    const acquired = yield* store.acquireWriter(worktreePath, plan.planId, input.now);
+    if (!acquired.ok) {
+      const holderId =
+        acquired.error.kind === "writer-held" ? acquired.error.holderId : plan.planId;
+      return yield* Effect.fail({ kind: "lease-held", worktreePath, holderId } as const);
+    }
+    yield* store.recordDispatch({
+      runId: plan.planId,
+      stepId: step.id,
+      planId: plan.planId,
+      commandId: input.commandId,
+      threadId: "",
+      worktreePath: acquired.lease.worktreePath,
+      providerInstanceId: step.target.providerInstanceId,
+      providerModelId: step.target.providerModelId,
+      dispatchedAt: input.now,
+      leaseId: acquired.lease.leaseId,
+      leaseHeartbeatToken: acquired.lease.heartbeatToken,
+      outcomeStatus: null,
+    });
+    const record: ProductRunRecord = {
+      runId: plan.planId,
+      planId: plan.planId,
+      stepId: step.id,
+      planFingerprint: fingerprint,
+      commandId: input.commandId,
+      ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+      worktreePath: acquired.lease.worktreePath,
+      providerInstanceId: step.target.providerInstanceId,
+      providerModelId: step.target.providerModelId,
+      message: step.objective,
+      state: "dispatching",
+      createdAt: input.now,
+      updatedAt: input.now,
+    };
+    yield* store.saveRunState(record);
+    return { record, message: step.objective };
+  });
+
+  const createAndSend = Effect.fn("product.createAndSend")(function* (
+    record: ProductRunRecord,
+    projectId: string | undefined,
+    now: string,
+  ) {
+    const session = yield* harness
+      .createSession({
+        model: {
+          providerInstanceId: record.providerInstanceId,
+          providerModelId: record.providerModelId,
+        },
+        ...(projectId !== undefined ? { projectId } : {}),
+        worktreePath: record.worktreePath,
+      })
+      .pipe(Effect.mapError((error) => harnessError("create-session", error)));
+    yield* store.saveRunState(
+      withState(record, { harnessSessionId: session.sessionId, state: "accepted", updatedAt: now }),
+    );
+    yield* store.saveRunEvent(record.runId, sessionCreatedEvent(record, session.sessionId, now));
+    const sent = yield* harness
+      .sendMessage({
+        sessionId: session.sessionId,
+        message: record.message,
+        operationId: record.commandId,
+      })
+      .pipe(Effect.mapError((error) => harnessError("send-message", error)));
+    if (!sent.accepted) {
+      yield* store.saveRunState(
+        withState(record, {
+          harnessSessionId: session.sessionId,
+          state: "needs-recovery-decision",
+          updatedAt: now,
+          errorDetail: "harness did not accept the message",
+        }),
+      );
+      return yield* Effect.fail({
+        kind: "harness-failed",
+        operation: "send-message",
+        detail: "message was not accepted",
+      } as const);
+    }
+    yield* store.saveRunEvent(record.runId, messageAcceptedEvent(record, session.sessionId, now));
+    yield* store.saveRunState(
+      withState(record, { harnessSessionId: session.sessionId, state: "running", updatedAt: now }),
+    );
+    return session.sessionId;
+  });
+
+  const persistSnapshotEvents = Effect.fn("product.persistSnapshotEvents")(function* (
+    record: ProductRunRecord,
+    snapshot: HarnessSessionSnapshot,
+  ) {
+    const sessionId = record.harnessSessionId ?? record.runId;
+    for (const message of snapshot.messages) {
+      if (message.role !== "assistant") continue;
+      yield* store.saveRunEvent(record.runId, {
+        kind: "assistant-message",
+        id: `assistant:${message.id}`,
+        at: message.at,
+        sessionId,
+        text: message.text,
+      } satisfies NormalizedEvent);
+    }
+    for (const activity of snapshot.activities) {
+      if (activity.tone === "approval") continue;
+      if (activity.tone === "tool") {
+        yield* store.saveRunEvent(record.runId, {
+          kind: "tool-activity",
+          id: `tool:${activity.id}`,
+          at: activity.at,
+          sessionId,
+          summary: activity.summary,
+        } satisfies NormalizedEvent);
+        continue;
+      }
+      yield* store.saveRunEvent(record.runId, {
+        kind: "activity",
+        id: `activity:${activity.id}`,
+        at: activity.at,
+        sessionId,
+        summary: activity.summary,
+        tone: activity.tone,
+      } satisfies NormalizedEvent);
+    }
+    if (snapshot.pendingQuestion) {
+      yield* store.saveRunEvent(record.runId, {
+        kind: "question",
+        id: `question:${snapshot.pendingQuestion.requestId}`,
+        at: snapshot.pendingQuestion.at,
+        sessionId,
+        requestId: snapshot.pendingQuestion.requestId,
+        prompt: snapshot.pendingQuestion.prompt,
+      } satisfies NormalizedEvent);
+    }
+    if (snapshot.pendingPermission) {
+      yield* store.saveRunEvent(record.runId, {
+        kind: "permission-request",
+        id: `permission:${snapshot.pendingPermission.requestId}`,
+        at: snapshot.pendingPermission.at,
+        sessionId,
+        requestId: snapshot.pendingPermission.requestId,
+        permission: snapshot.pendingPermission.permission,
+        ...(snapshot.pendingPermission.justification !== undefined
+          ? { justification: snapshot.pendingPermission.justification }
+          : {}),
+        options: snapshot.pendingPermission.options,
+      } satisfies NormalizedEvent);
+    }
+  });
+
+  const advanceFromSnapshot = Effect.fn("product.advanceFromSnapshot")(function* (
+    record: ProductRunRecord,
+    now: string,
+  ) {
+    const snapshot = yield* harness
+      .inspectSession(record.harnessSessionId!)
+      .pipe(Effect.mapError((error) => harnessError("inspect-session", error)));
+    if (Option.isNone(snapshot)) {
+      yield* store.saveRunState(
+        withState(record, {
+          state: "needs-recovery-decision",
+          updatedAt: now,
+          errorDetail: "the harness session disappeared",
+        }),
+      );
+      return;
+    }
+    const current = snapshot.value;
+    yield* persistSnapshotEvents(record, current);
+    if (current.latestTurn) {
+      const terminal = current.latestTurn;
+      const dispatch = yield* store.getDispatch(record.runId, record.stepId);
+      yield* store.saveRunEvent(record.runId, terminalEvent(record, terminal));
+      yield* store.markDispatchOutcome(
+        record.runId,
+        record.stepId,
+        terminal.state,
+        now,
+        terminal.error,
+      );
+      if (Option.isSome(dispatch)) {
+        yield* store.release(dispatch.value.leaseId, dispatch.value.leaseHeartbeatToken, now);
+      }
+      yield* store.saveRunState(
+        withState(record, { state: terminal.state, terminalAt: now, updatedAt: now }),
+      );
+      return;
+    }
+    if (current.pendingQuestion) {
+      yield* store.saveRunState(
+        withState(record, { state: "blocked-on-question", updatedAt: now }),
+      );
+      return;
+    }
+    if (current.pendingPermission) {
+      yield* store.saveRunState(
+        withState(record, { state: "blocked-on-permission", updatedAt: now }),
+      );
+      return;
+    }
+    yield* store.saveRunState(withState(record, { state: "running", updatedAt: now }));
+  });
+
+  const startRun: ProductRunShape["startRun"] = (input) =>
+    Effect.gen(function* () {
+      yield* assertTargetsAndStructure(input.planId, input.stepId);
+      const loaded = yield* loadApprovedStep(input.planId, input.stepId);
+      yield* assertDependencies(input.planId, input.stepId, loaded.step.dependencies);
+      const { record } = yield* recordIntentAndLease(input);
+      yield* createAndSend(record, input.projectId, input.now);
+      const events = yield* store.listRunEvents(record.runId);
+      const final = yield* store.loadRunState(record.runId, record.stepId);
+      if (Option.isNone(final)) {
+        return runSummary(record, events);
+      }
+      return runSummary(final.value, events);
+    });
+
+  const getRun: ProductRunShape["getRun"] = (key) =>
+    Effect.gen(function* () {
+      const record = yield* store.loadRunState(key.runId, key.stepId);
+      if (Option.isNone(record)) return Option.none();
+      const events = yield* store.listRunEvents(key.runId);
+      return Option.some(runSummary(record.value, events));
+    });
+
+  const answerQuestion: ProductRunShape["answerQuestion"] = (input) =>
+    Effect.gen(function* () {
+      const record = yield* requireSession(input, store);
+      yield* harness
+        .answerQuestion({
+          sessionId: record.harnessSessionId!,
+          requestId: input.requestId,
+          answer: input.answer,
+        })
+        .pipe(Effect.mapError((error) => harnessError("answer-question", error)));
+      yield* store.saveRunState(withState(record, { state: "running" }));
+    });
+
+  const answerPermission: ProductRunShape["answerPermission"] = (input) =>
+    Effect.gen(function* () {
+      const record = yield* requireSession(input, store);
+      yield* harness
+        .answerPermissionRequest({
+          sessionId: record.harnessSessionId!,
+          requestId: input.requestId,
+          decision: input.decision,
+        })
+        .pipe(Effect.mapError((error) => harnessError("answer-permission", error)));
+      yield* store.saveRunState(withState(record, { state: "running" }));
+    });
+
+  const cancelRun: ProductRunShape["cancelRun"] = (input) =>
+    Effect.gen(function* () {
+      const record = yield* requireSession(input, store);
+      yield* harness
+        .cancelOperation({
+          sessionId: record.harnessSessionId!,
+          operationId: record.commandId,
+        })
+        .pipe(Effect.mapError((error) => harnessError("cancel", error)));
+      // The interrupt lands asynchronously; refreshRun records the terminal
+      // state and releases the lease once the turn is provably interrupted.
+    });
+
+  const refreshRun: ProductRunShape["refreshRun"] = (input) =>
+    Effect.gen(function* () {
+      const stored = yield* store.loadRunState(input.runId, input.stepId);
+      if (Option.isNone(stored)) {
+        return yield* Effect.fail({
+          kind: "run-not-found",
+          runId: input.runId,
+          stepId: input.stepId,
+        } as const);
+      }
+      let record = stored.value;
+      if (TERMINAL_RUN_STATES.has(record.state)) {
+        const events = yield* store.listRunEvents(record.runId);
+        return runSummary(record, events);
+      }
+
+      if (!record.harnessSessionId) {
+        // Restart window 1/2: intent committed, T3 never contacted. Delivery is
+        // proven absent by construction, so one send is allowed.
+        yield* createAndSend(record, record.projectId, input.now);
+        const after = yield* store.loadRunState(record.runId, record.stepId);
+        if (Option.isSome(after)) record = after.value;
+        const events = yield* store.listRunEvents(record.runId);
+        return runSummary(record, events);
+      }
+
+      // Restart window 3: T3 may have accepted while the product did not record
+      // acceptance. Inspect the same session and never resend a delivered turn.
+      const acceptedRecorded = yield* store.listRunEvents(record.runId);
+      const hasAccepted = acceptedRecorded.some(
+        (event) => event.kind === "message-accepted" && event.operationId === record.commandId,
+      );
+      if (!hasAccepted) {
+        const delivery = yield* harness
+          .inspectDelivery({
+            sessionId: record.harnessSessionId!,
+            operationId: record.commandId,
+            message: record.message,
+          })
+          .pipe(Effect.mapError((error) => harnessError("inspect-delivery", error)));
+        if (delivery === "unknown") {
+          yield* store.saveRunState(
+            withState(record, {
+              state: "needs-recovery-decision",
+              updatedAt: input.now,
+              errorDetail: "delivery cannot be proven",
+            }),
+          );
+        } else if (delivery === "delivered") {
+          yield* store.saveRunEvent(
+            record.runId,
+            messageAcceptedEvent(record, record.harnessSessionId!, input.now),
+          );
+        } else {
+          // Proven absent: exactly one resend is allowed.
+          yield* harness
+            .sendMessage({
+              sessionId: record.harnessSessionId!,
+              message: record.message,
+              operationId: record.commandId,
+            })
+            .pipe(Effect.mapError((error) => harnessError("send-message", error)));
+          yield* store.saveRunEvent(
+            record.runId,
+            messageAcceptedEvent(record, record.harnessSessionId!, input.now),
+          );
+          yield* store.saveRunState(withState(record, { state: "running", updatedAt: input.now }));
+        }
+        const events = yield* store.listRunEvents(record.runId);
+        const current = yield* store.loadRunState(record.runId, record.stepId);
+        return runSummary(Option.isSome(current) ? current.value : record, events);
+      }
+
+      yield* advanceFromSnapshot(record, input.now);
+      const events = yield* store.listRunEvents(record.runId);
+      const current = yield* store.loadRunState(record.runId, record.stepId);
+      return runSummary(Option.isSome(current) ? current.value : record, events);
+    });
+
+  const reconcile: ProductRunShape["reconcile"] = (now) =>
+    Effect.gen(function* () {
+      const inFlight = yield* store.listInFlightRuns();
+      const entries: Array<{
+        readonly runId: string;
+        readonly stepId: string;
+        readonly state: ProductRunState;
+      }> = [];
+      for (const run of inFlight) {
+        const outcome = yield* Effect.result(
+          refreshRun({ runId: run.runId, stepId: run.stepId, now }),
+        );
+        if (Result.isSuccess(outcome)) {
+          entries.push({
+            runId: outcome.success.run.runId,
+            stepId: outcome.success.run.stepId,
+            state: outcome.success.run.state,
+          });
+        } else {
+          entries.push({ runId: run.runId, stepId: run.stepId, state: run.state });
+        }
+      }
+      return entries;
+    });
+
+  return { startRun, getRun, answerQuestion, answerPermission, cancelRun, refreshRun, reconcile };
+});
+
+function requireSession(
+  input: RunKey,
+  store: ProductStore["Service"],
+): Effect.Effect<ProductRunRecord, ProductRunError | ProductStoreFailure, never> {
+  return Effect.gen(function* () {
+    const record = yield* store.loadRunState(input.runId, input.stepId);
+    if (Option.isNone(record)) {
+      return yield* Effect.fail({
+        kind: "run-not-found",
+        runId: input.runId,
+        stepId: input.stepId,
+      } as const);
+    }
+    if (!record.value.harnessSessionId) {
+      return yield* Effect.fail({
+        kind: "run-not-found",
+        runId: input.runId,
+        stepId: input.stepId,
+      } as const);
+    }
+    return record.value;
+  });
+}
+
+export const ProductRunLive = Layer.effect(ProductRun, makeProductRun);

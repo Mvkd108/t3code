@@ -29,13 +29,44 @@ the machine's `~/.codex/config.toml` (owner decision) plus the Codex usage
 window. See `C:\Users\madha\projects\review-workspace\context\sessions\
 2026-09-10-durable-host.md`.
 
+Continuation September 11 (harness boundary + production dispatch): the product
+now depends on a provider-neutral harness contract instead of T3 orchestration
+types. Two new packages implement the boundary: `@review-workspace-next/harness`
+(provider, model, session, and normalized-event types plus the `Harness`
+service contract, with zero T3 imports) and `@review-workspace-next/harness-t3`
+(the T3 implementation translating T3 services/contracts onto the harness,
+including a minimal T3-typed `T3Runtime` seam whose live wiring lives in
+`apps/server/src/product/t3Runtime.ts`). `product-domain` now imports its
+catalogue types from the harness contract and still has no T3 imports.
+`ProductRun` (`packages/product-store/src/ProductRun.ts`) is the production
+dispatch execution service: it validates the stored approved plan against the
+server-derived harness catalogue, checks dependency readiness, holds a durable
+writer lease, records the dispatch intent, creates/resumes the harness session,
+sends the exact approved message with a stable operation identity, persists
+normalized events and a ten-state run machine, surfaces questions/permissions
+on the original session, and releases the lease only on a proven terminal
+state. Approvals persist the plan transition and the approval record in one
+transaction (`saveApprovalAtomic`) and are fingerprint-bound to the reviewed
+plan. The authenticated HTTP surface gains run endpoints (start, read,
+question/permission answer, cancel, reconcile). A new integration test
+(`apps/server/integration/harnessDispatch.integration.test.ts`) runs the
+complete approved-plan-to-provider-turn path over T3's real orchestration
+engine, SQLite event store, a real temporary Git repository, the harness
+boundary, and the authenticated HTTP surface with a scripted provider, proving
+exactly one provider turn, exact model pinning, completion, lease release, and
+no resend. The live-provider criterion remains blocked by the machine's
+`~/.codex/config.toml`; protocol-simulation/local-integration is the highest
+evidence achieved in this slice. See
+`C:\Users\madha\projects\review-workspace\context\sessions\2026-09-11-harness-dispatch.md`.
+
 The checkpoint is not self-cleared. This report is submitted for independent
 review by a different frontier model. Exact base and ending commits:
 
 - Upstream baseline: `8b2838e0e8a73d3fa6476940445c372e47b99db4`
 - Fork branch: `codex/t3-foundation`
-- Ending commit: `e21534aba` (ahead of `upstream/main` by 6 local commits;
-  nothing pushed to `origin` or `upstream`).
+- Slice base (harness boundary + production dispatch): `2e5c99b0e`
+- Ending commit: to be recorded on commit (ahead of `upstream/main` by local
+  commits; nothing pushed to `origin` or `upstream`).
 
 ## Preservation
 
