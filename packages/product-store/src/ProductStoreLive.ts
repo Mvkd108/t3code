@@ -228,6 +228,7 @@ const ConversationRow = Schema.Struct({
   state: Schema.String,
   activePlanId: Schema.NullOr(Schema.String),
   activeProposalJson: Schema.NullOr(Schema.fromJsonString(Schema.Unknown)),
+  coordinatorSessionId: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -253,6 +254,9 @@ function toConversation(row: Schema.Schema.Type<typeof ConversationRow>): Coordi
     ...(row.activePlanId !== null ? { activePlanId: row.activePlanId } : {}),
     ...(row.activeProposalJson !== null
       ? { activeProposal: row.activeProposalJson as CoordinatorConversation["activeProposal"] }
+      : {}),
+    ...(row.coordinatorSessionId !== null
+      ? { coordinatorSessionId: row.coordinatorSessionId }
       : {}),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -722,16 +726,18 @@ const makeProductStore = Effect.gen(function* () {
       state: Schema.String,
       activePlanId: Schema.NullOr(Schema.String),
       activeProposalJson: Schema.NullOr(Schema.Unknown),
+      coordinatorSessionId: Schema.NullOr(Schema.String),
       createdAt: Schema.String,
       updatedAt: Schema.String,
     }),
     execute: (row) =>
-      sql`INSERT INTO review_coordinator_conversations (conversation_id, project_id, objective, coordinator_instance_id, coordinator_model_id, state, active_plan_id, active_proposal_json, created_at, updated_at)
-          VALUES (${row.conversationId}, ${row.projectId}, ${row.objective}, ${row.coordinatorInstanceId}, ${row.coordinatorModelId}, ${row.state}, ${row.activePlanId}, ${row.activeProposalJson}, ${row.createdAt}, ${row.updatedAt})
+      sql`INSERT INTO review_coordinator_conversations (conversation_id, project_id, objective, coordinator_instance_id, coordinator_model_id, state, active_plan_id, active_proposal_json, coordinator_session_id, created_at, updated_at)
+          VALUES (${row.conversationId}, ${row.projectId}, ${row.objective}, ${row.coordinatorInstanceId}, ${row.coordinatorModelId}, ${row.state}, ${row.activePlanId}, ${row.activeProposalJson}, ${row.coordinatorSessionId}, ${row.createdAt}, ${row.updatedAt})
           ON CONFLICT (conversation_id) DO UPDATE SET
             state = excluded.state,
             active_plan_id = excluded.active_plan_id,
             active_proposal_json = excluded.active_proposal_json,
+            coordinator_session_id = excluded.coordinator_session_id,
             updated_at = excluded.updated_at`,
   });
 
@@ -743,6 +749,7 @@ const makeProductStore = Effect.gen(function* () {
                  coordinator_instance_id AS "coordinatorInstanceId",
                  coordinator_model_id AS "coordinatorModelId", state,
                  active_plan_id AS "activePlanId", active_proposal_json AS "activeProposalJson",
+                 coordinator_session_id AS "coordinatorSessionId",
                  created_at AS "createdAt", updated_at AS "updatedAt"
           FROM review_coordinator_conversations WHERE conversation_id = ${conversationId}`,
   });
@@ -1226,6 +1233,7 @@ const makeProductStore = Effect.gen(function* () {
         activePlanId: conversation.activePlanId ?? null,
         activeProposalJson:
           conversation.activeProposal !== undefined ? json(conversation.activeProposal) : null,
+        coordinatorSessionId: conversation.coordinatorSessionId ?? null,
         createdAt: conversation.createdAt,
         updatedAt: conversation.updatedAt,
       }).pipe(Effect.mapError(toStoreError("ProductStore.saveConversation"))),

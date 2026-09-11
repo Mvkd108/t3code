@@ -39,6 +39,14 @@ export interface CoordinatorConversation {
   readonly activePlanId?: string | undefined;
   /** The structured proposal behind the active draft plan. */
   readonly activeProposal?: CoordinatorProposal | undefined;
+  /** The harness session the coordinator turn runs on; kept so a blocked
+   *  permission or question can be answered back into the same provider
+   *  session and conversation context. */
+  readonly coordinatorSessionId?: string | undefined;
+  /** Native request id of the pending permission, when the turn blocked. */
+  readonly pendingPermissionRequestId?: string | undefined;
+  /** Native request id of the pending question, when the turn blocked. */
+  readonly pendingQuestionRequestId?: string | undefined;
   readonly createdAt: string;
   readonly updatedAt: string;
 }

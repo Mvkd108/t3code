@@ -253,6 +253,63 @@ it.effect("a valid proposal becomes an awaiting-approval draft plan", () =>
   ),
 );
 
+it.effect("a blocked coordinator permission is answered back into the same session", () =>
+  runWith((state) =>
+    Effect.gen(function* () {
+      const coordinator = yield* Coordinator;
+      const store = yield* ProductStore;
+      // The coordinator turn blocks on a native permission request.
+      state.queuedEvents = [
+        {
+          kind: "permission-request",
+          id: "perm-1",
+          at: NOW,
+          sessionId: "fake-session-1",
+          requestId: "perm-native-1",
+          permission: "read project files",
+          options: [{ decision: "accept" }],
+        },
+      ];
+      const blocked = yield* coordinator.startConversation({
+        conversationId: "conv-perm",
+        projectId: PROJECT_ID,
+        objective: "add a small feature",
+        coordinatorModel: COORDINATOR_MODEL,
+        now: NOW,
+      });
+      assert.equal(blocked.output.type, "question");
+      assert.equal(blocked.conversation.state, "needs-input");
+      assert.equal(blocked.conversation.coordinatorSessionId, "fake-session-1");
+      assert.equal(blocked.conversation.pendingPermissionRequestId, "perm-native-1");
+      assert.equal(blocked.draftPlan, undefined);
+
+      // The provider continues after the permission is granted.
+      state.queuedEvents = [
+        {
+          kind: "assistant-message",
+          id: "assistant-perm-1",
+          at: NOW,
+          sessionId: "fake-session-1",
+          text: JSON.stringify({ type: "proposal", proposal: baseProposal() }),
+        },
+        { kind: "completed", id: "completed-perm-1", at: NOW, sessionId: "fake-session-1" },
+      ];
+      const resumed = yield* coordinator.answerPermission({
+        conversationId: "conv-perm",
+        requestId: "perm-native-1",
+        decision: "accept",
+        now: NOW,
+      });
+      assert.equal(state.calls.answerPermission[0]!.sessionId, "fake-session-1");
+      assert.equal(state.calls.answerPermission[0]!.requestId, "perm-native-1");
+      assert.equal(resumed.output.type, "proposal");
+      assert.equal(resumed.draftPlan !== undefined, true);
+      assert.equal(resumed.draftPlan!.approval.state, "draft");
+      assert.equal(Option.isNone(yield* store.loadApproval(resumed.draftPlan!.planId)), true);
+    }),
+  ),
+);
+
 it.effect("malformed model output is neutralized to chat with no plan", () =>
   runWith((state) =>
     Effect.gen(function* () {

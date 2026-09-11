@@ -222,6 +222,15 @@ const createReviewFrameworks = Effect.gen(function* () {
   `;
 });
 
+// The coordinator persists its harness session so a blocked permission or
+// question can be answered back into the same provider session.
+const addCoordinatorSessionId = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    ALTER TABLE review_coordinator_conversations ADD COLUMN coordinator_session_id TEXT
+  `;
+});
+
 export const runProductStoreMigrations = Effect.fn(function* () {
   yield* Migrator.make({})({
     loader: Migrator.fromRecord({
@@ -231,6 +240,7 @@ export const runProductStoreMigrations = Effect.fn(function* () {
       "4_AddReviewPlanObjective": addReviewPlanObjective,
       "5_AddReviewPlanPipelineState": addReviewPlanPipelineState,
       "6_CreateReviewFrameworks": createReviewFrameworks,
+      "7_AddCoordinatorSessionId": addCoordinatorSessionId,
     }),
     table: REVIEW_MIGRATION_TABLE,
   });

@@ -112,12 +112,16 @@ const makeCoordinator = Effect.gen(function* () {
     return provider;
   });
 
-  const collectTurnEvents = Effect.fn("coordinator.collectTurnEvents")(function* (
+  /** Subscribe to a session's events, run a delivery action, and wait for a
+   *  terminal / question / permission boundary. */
+  const runSessionTurn = Effect.fn("coordinator.runSessionTurn")(function* (
     sessionId: string,
-    operationId: string,
-    prompt: string,
+    input: {
+      readonly operationId: string;
+      readonly deliver: Effect.Effect<unknown, CoordinatorError>;
+    },
   ) {
-    const events = yield* Effect.scoped(
+    const collected = yield* Effect.scoped(
       Effect.gen(function* () {
         const fiber = yield* harness.streamEvents(sessionId).pipe(
           Stream.takeUntil(
@@ -131,9 +135,7 @@ const makeCoordinator = Effect.gen(function* () {
           Stream.runCollect,
           Effect.forkScoped,
         );
-        yield* harness
-          .sendMessage({ sessionId, message: prompt, operationId })
-          .pipe(Effect.mapError((error) => harnessError("send-message", error)));
+        yield* input.deliver;
         return yield* Fiber.join(fiber).pipe(
           Effect.timeout(COORDINATOR_TURN_TIMEOUT),
           Effect.mapError(
@@ -147,48 +149,32 @@ const makeCoordinator = Effect.gen(function* () {
         );
       }),
     );
+    return collected;
+  });
+
+  const collectTurnEvents = Effect.fn("coordinator.collectTurnEvents")(function* (
+    sessionId: string,
+    operationId: string,
+    prompt: string,
+  ) {
+    const events = yield* runSessionTurn(sessionId, {
+      operationId,
+      deliver: harness
+        .sendMessage({ sessionId, message: prompt, operationId })
+        .pipe(Effect.mapError((error) => harnessError("send-message", error))),
+    });
     return Array.from(events) as ReadonlyArray<NormalizedEvent>;
   });
 
-  const turn = Effect.fn("coordinator.turn")(function* (
+  /** Process collected turn events into a durable coordinator turn result. */
+  const processEvents = Effect.fn("coordinator.processEvents")(function* (
     conversation: CoordinatorConversation,
+    sessionId: string,
+    events: ReadonlyArray<NormalizedEvent>,
     userContent: string,
     now: string,
   ) {
-    const context = yield* contextSupplier
-      .supply({
-        conversationId: conversation.conversationId,
-        projectId: conversation.projectId,
-        objective: conversation.objective,
-      })
-      .pipe(Effect.mapError((error): CoordinatorError => error));
-
     const history = yield* store.listCoordinatorMessages(conversation.conversationId);
-    const prompt = buildCoordinatorTurnPrompt({
-      context,
-      contextInput: {
-        conversationId: conversation.conversationId,
-        projectId: conversation.projectId,
-        objective: conversation.objective,
-      },
-      history,
-      userContent,
-    });
-
-    const session = yield* harness
-      .createSession({
-        model: {
-          providerInstanceId: conversation.coordinatorModel.providerInstanceId,
-          providerModelId: conversation.coordinatorModel.providerModelId,
-        },
-        projectId: conversation.projectId,
-        worktreePath: context.project.workspaceRoot,
-      })
-      .pipe(Effect.mapError((error) => harnessError("create-session", error)));
-
-    const operationId = `coord-${conversation.conversationId}-turn-${history.length + 1}`;
-    const events = yield* collectTurnEvents(session.sessionId, operationId, prompt);
-
     const assistantText = events
       .filter((event) => event.kind === "assistant-message")
       .map((event) => (event.kind === "assistant-message" ? event.text : ""))
@@ -230,6 +216,10 @@ const makeCoordinator = Effect.gen(function* () {
       const updated: CoordinatorConversation = {
         ...conversation,
         state: "needs-input",
+        coordinatorSessionId: sessionId,
+        ...(nativeQuestion.kind === "question"
+          ? { pendingQuestionRequestId: nativeQuestion.requestId }
+          : { pendingPermissionRequestId: nativeQuestion.requestId }),
         updatedAt: now,
       };
       yield* store.saveConversation(updated);
@@ -275,6 +265,7 @@ const makeCoordinator = Effect.gen(function* () {
     const updated: CoordinatorConversation = {
       ...conversation,
       state,
+      coordinatorSessionId: sessionId,
       ...(activePlanId !== undefined ? { activePlanId } : {}),
       ...(activeProposal !== undefined ? { activeProposal } : {}),
       updatedAt: now,
@@ -290,6 +281,47 @@ const makeCoordinator = Effect.gen(function* () {
       unresolvedQuestions: output.type === "proposal" ? output.proposal.unresolvedQuestions : [],
       ...(rejection !== undefined ? { rejection } : {}),
     } satisfies CoordinatorTurnResult;
+  });
+
+  const turn = Effect.fn("coordinator.turn")(function* (
+    conversation: CoordinatorConversation,
+    userContent: string,
+    now: string,
+  ) {
+    const context = yield* contextSupplier
+      .supply({
+        conversationId: conversation.conversationId,
+        projectId: conversation.projectId,
+        objective: conversation.objective,
+      })
+      .pipe(Effect.mapError((error): CoordinatorError => error));
+
+    const history = yield* store.listCoordinatorMessages(conversation.conversationId);
+    const prompt = buildCoordinatorTurnPrompt({
+      context,
+      contextInput: {
+        conversationId: conversation.conversationId,
+        projectId: conversation.projectId,
+        objective: conversation.objective,
+      },
+      history,
+      userContent,
+    });
+
+    const session = yield* harness
+      .createSession({
+        model: {
+          providerInstanceId: conversation.coordinatorModel.providerInstanceId,
+          providerModelId: conversation.coordinatorModel.providerModelId,
+        },
+        projectId: conversation.projectId,
+        worktreePath: context.project.workspaceRoot,
+      })
+      .pipe(Effect.mapError((error) => harnessError("create-session", error)));
+
+    const operationId = `coord-${conversation.conversationId}-turn-${history.length + 1}`;
+    const events = yield* collectTurnEvents(session.sessionId, operationId, prompt);
+    return yield* processEvents(conversation, session.sessionId, events, userContent, now);
   });
 
   const startConversation: CoordinatorShape["startConversation"] = (
@@ -332,6 +364,86 @@ const makeCoordinator = Effect.gen(function* () {
       return yield* turn(existing.value, input.content, input.now);
     });
 
+  const answerQuestion: CoordinatorShape["answerQuestion"] = (input) =>
+    Effect.gen(function* () {
+      const existing = yield* store.loadConversation(input.conversationId);
+      if (Option.isNone(existing)) {
+        return yield* Effect.fail({
+          kind: "unknown-conversation",
+          conversationId: input.conversationId,
+        } satisfies CoordinatorError);
+      }
+      const conversation = existing.value;
+      if (!conversation.coordinatorSessionId) {
+        return yield* Effect.fail({
+          kind: "coordinator-model-unavailable",
+          providerModelId: conversation.coordinatorModel.providerModelId,
+          providerInstanceId: conversation.coordinatorModel.providerInstanceId,
+          detail: "the coordinator session is no longer available",
+        } satisfies CoordinatorError);
+      }
+      const sessionId = conversation.coordinatorSessionId;
+      const history = yield* store.listCoordinatorMessages(conversation.conversationId);
+      const events = yield* runSessionTurn(sessionId, {
+        operationId: `coord-${conversation.conversationId}-turn-${history.length + 1}`,
+        deliver: harness
+          .answerQuestion({
+            sessionId,
+            requestId: input.requestId,
+            answers: input.answers,
+          })
+          .pipe(Effect.mapError((error) => harnessError("answer-question", error))),
+      });
+      return yield* processEvents(
+        conversation,
+        sessionId,
+        Array.from(events) as ReadonlyArray<NormalizedEvent>,
+        `(answer to the coordinator question: ${input.answers
+          .map((entry) => entry.answer)
+          .join(", ")})`,
+        input.now,
+      );
+    });
+
+  const answerPermission: CoordinatorShape["answerPermission"] = (input) =>
+    Effect.gen(function* () {
+      const existing = yield* store.loadConversation(input.conversationId);
+      if (Option.isNone(existing)) {
+        return yield* Effect.fail({
+          kind: "unknown-conversation",
+          conversationId: input.conversationId,
+        } satisfies CoordinatorError);
+      }
+      const conversation = existing.value;
+      if (!conversation.coordinatorSessionId) {
+        return yield* Effect.fail({
+          kind: "coordinator-model-unavailable",
+          providerModelId: conversation.coordinatorModel.providerModelId,
+          providerInstanceId: conversation.coordinatorModel.providerInstanceId,
+          detail: "the coordinator session is no longer available",
+        } satisfies CoordinatorError);
+      }
+      const sessionId = conversation.coordinatorSessionId;
+      const history = yield* store.listCoordinatorMessages(conversation.conversationId);
+      const events = yield* runSessionTurn(sessionId, {
+        operationId: `coord-${conversation.conversationId}-turn-${history.length + 1}`,
+        deliver: harness
+          .answerPermissionRequest({
+            sessionId,
+            requestId: input.requestId,
+            decision: input.decision,
+          })
+          .pipe(Effect.mapError((error) => harnessError("answer-permission", error))),
+      });
+      return yield* processEvents(
+        conversation,
+        sessionId,
+        Array.from(events) as ReadonlyArray<NormalizedEvent>,
+        `(permission ${input.requestId}: ${input.decision})`,
+        input.now,
+      );
+    });
+
   const getConversation: CoordinatorShape["getConversation"] = (conversationId) =>
     Effect.gen(function* () {
       const conversation = yield* store.loadConversation(conversationId);
@@ -343,7 +455,7 @@ const makeCoordinator = Effect.gen(function* () {
       } satisfies ConversationView);
     });
 
-  return { startConversation, sendMessage, getConversation };
+  return { startConversation, sendMessage, answerQuestion, answerPermission, getConversation };
 });
 
 export const CoordinatorLive = Layer.effect(Coordinator, makeCoordinator);

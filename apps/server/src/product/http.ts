@@ -260,6 +260,50 @@ export const productHttpApiLayer = HttpApiBuilder.group(
         }),
       )
       .handle(
+        "answerConversationQuestion",
+        Effect.fn("product.answerConversationQuestion")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          const result = yield* coordinator
+            .answerQuestion({
+              conversationId: args.params.conversationId,
+              requestId: args.payload.requestId,
+              answers: args.payload.answers,
+              now,
+            })
+            .pipe(Effect.catch((error) => failCoordinator(error)));
+          return {
+            ...result,
+            ...(result.draftPlan
+              ? { draftPlanFingerprint: Domain.computePlanFingerprint(result.draftPlan) }
+              : {}),
+          };
+        }),
+      )
+      .handle(
+        "answerConversationPermission",
+        Effect.fn("product.answerConversationPermission")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          const result = yield* coordinator
+            .answerPermission({
+              conversationId: args.params.conversationId,
+              requestId: args.payload.requestId,
+              decision: args.payload.decision,
+              now,
+            })
+            .pipe(Effect.catch((error) => failCoordinator(error)));
+          return {
+            ...result,
+            ...(result.draftPlan
+              ? { draftPlanFingerprint: Domain.computePlanFingerprint(result.draftPlan) }
+              : {}),
+          };
+        }),
+      )
+      .handle(
         "getConversation",
         Effect.fn("product.getConversation")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);

@@ -508,6 +508,16 @@ export const SendMessageRequestWire = Schema.Struct({
   content: Schema.String,
 });
 
+export const AnswerConversationQuestionRequestWire = Schema.Struct({
+  requestId: Schema.String,
+  answers: Schema.Array(Schema.Struct({ questionId: Schema.String, answer: Schema.Unknown })),
+});
+
+export const AnswerConversationPermissionRequestWire = Schema.Struct({
+  requestId: Schema.String,
+  decision: Schema.String,
+});
+
 export const ConversationTurnResultWire = Schema.Struct({
   messageId: Schema.String,
   reply: Schema.String,
@@ -731,6 +741,30 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
       success: ConversationTurnResultWire,
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "answerConversationQuestion",
+      "/api/product/conversations/:conversationId/question/answer",
+      {
+        params: Schema.Struct({ conversationId: Schema.String }),
+        payload: AnswerConversationQuestionRequestWire,
+        success: ConversationTurnResultWire,
+        error: ProductHttpErrors,
+      },
+    ).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "answerConversationPermission",
+      "/api/product/conversations/:conversationId/permission/answer",
+      {
+        params: Schema.Struct({ conversationId: Schema.String }),
+        payload: AnswerConversationPermissionRequestWire,
+        success: ConversationTurnResultWire,
+        error: ProductHttpErrors,
+      },
+    ).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
     HttpApiEndpoint.get("getConversation", "/api/product/conversations/:conversationId", {

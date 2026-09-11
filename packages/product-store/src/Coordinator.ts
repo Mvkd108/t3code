@@ -71,6 +71,20 @@ export interface SendMessageInput {
   readonly now: string;
 }
 
+export interface AnswerConversationQuestionInput {
+  readonly conversationId: string;
+  readonly requestId: string;
+  readonly answers: ReadonlyArray<{ readonly questionId: string; readonly answer: unknown }>;
+  readonly now: string;
+}
+
+export interface AnswerConversationPermissionInput {
+  readonly conversationId: string;
+  readonly requestId: string;
+  readonly decision: string;
+  readonly now: string;
+}
+
 export interface CoordinatorTurnResult {
   readonly messageId: string;
   readonly reply: string;
@@ -118,6 +132,14 @@ export interface CoordinatorShape {
   ) => Effect.Effect<CoordinatorTurnResult, CoordinatorError | ProductStoreFailure>;
   readonly sendMessage: (
     input: SendMessageInput,
+  ) => Effect.Effect<CoordinatorTurnResult, CoordinatorError | ProductStoreFailure>;
+  /** Answer a native question the coordinator's session asked, keeping the session. */
+  readonly answerQuestion: (
+    input: AnswerConversationQuestionInput,
+  ) => Effect.Effect<CoordinatorTurnResult, CoordinatorError | ProductStoreFailure>;
+  /** Answer a native permission the coordinator's session requested, keeping the session. */
+  readonly answerPermission: (
+    input: AnswerConversationPermissionInput,
   ) => Effect.Effect<CoordinatorTurnResult, CoordinatorError | ProductStoreFailure>;
   readonly getConversation: (
     conversationId: string,
