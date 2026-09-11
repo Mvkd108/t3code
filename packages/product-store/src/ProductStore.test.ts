@@ -155,6 +155,27 @@ it.layer(ProductStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()
       }),
     );
 
+    it.effect("plan summaries expose the objective for the coordinator context", () =>
+      Effect.gen(function* () {
+        const store = yield* ProductStore;
+        yield* store.savePlan(approvedPlan("plan-summary-1"));
+        yield* store.savePlan(approvedPlan("plan-summary-2"));
+        const summaries = yield* store.listPlanSummaries();
+        const mine = summaries.filter(
+          (summary) => summary.includes("plan-summary-1") || summary.includes("plan-summary-2"),
+        );
+        assert.equal(mine.length, 2);
+        assert.equal(
+          mine.every((summary) => summary.includes("add a small feature")),
+          true,
+        );
+        assert.equal(
+          mine.every((summary) => summary.includes("approved")),
+          true,
+        );
+      }),
+    );
+
     it.effect("persists and reloads evidence and acceptances", () =>
       Effect.gen(function* () {
         const store = yield* ProductStore;

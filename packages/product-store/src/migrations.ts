@@ -175,12 +175,27 @@ const createCoordinatorTables = Effect.gen(function* () {
   `;
 });
 
+// The first revision of `review_plans` stored the objective only inside the
+// plan_json blob; the plan-summary query (used by the live coordinator context
+// supplier) reads it as a column. Add the column and backfill existing rows.
+const addReviewPlanObjective = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    ALTER TABLE review_plans ADD COLUMN objective TEXT
+  `;
+  yield* sql`
+    UPDATE review_plans SET objective = json_extract(plan_json, '$.objective')
+    WHERE objective IS NULL
+  `;
+});
+
 export const runProductStoreMigrations = Effect.fn(function* () {
   yield* Migrator.make({})({
     loader: Migrator.fromRecord({
       "1_CreateReviewStore": createReviewStoreTables,
       "2_CreateReviewRuns": createReviewRunTables,
       "3_CreateCoordinatorTables": createCoordinatorTables,
+      "4_AddReviewPlanObjective": addReviewPlanObjective,
     }),
     table: REVIEW_MIGRATION_TABLE,
   });

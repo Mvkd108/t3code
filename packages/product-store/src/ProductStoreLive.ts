@@ -64,6 +64,7 @@ const SavePlanRequest = Schema.Struct({
   planId: Schema.String,
   planJson: Schema.Unknown,
   approvalState: Schema.String,
+  objective: Schema.String,
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -316,11 +317,12 @@ const makeProductStore = Effect.gen(function* () {
   const savePlan = SqlSchema.void({
     Request: SavePlanRequest,
     execute: (row) =>
-      sql`INSERT INTO review_plans (plan_id, plan_json, approval_state, created_at, updated_at)
-          VALUES (${row.planId}, ${json(row.planJson)}, ${row.approvalState}, ${row.createdAt}, ${row.updatedAt})
+      sql`INSERT INTO review_plans (plan_id, plan_json, approval_state, objective, created_at, updated_at)
+          VALUES (${row.planId}, ${json(row.planJson)}, ${row.approvalState}, ${row.objective}, ${row.createdAt}, ${row.updatedAt})
           ON CONFLICT (plan_id) DO UPDATE SET
             plan_json = excluded.plan_json,
             approval_state = excluded.approval_state,
+            objective = excluded.objective,
             updated_at = excluded.updated_at`,
   });
 
@@ -721,6 +723,7 @@ const makeProductStore = Effect.gen(function* () {
             planId: transition.plan.planId,
             planJson: transition.plan,
             approvalState: transition.plan.approval.state,
+            objective: transition.plan.objective,
             createdAt: transition.plan.createdAt,
             updatedAt: now,
           });
@@ -871,6 +874,7 @@ const makeProductStore = Effect.gen(function* () {
           planId: plan.planId,
           planJson: plan,
           approvalState: plan.approval.state,
+          objective: plan.objective,
           createdAt: plan.createdAt,
           updatedAt: plan.createdAt,
         });
