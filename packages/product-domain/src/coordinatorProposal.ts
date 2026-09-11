@@ -221,6 +221,46 @@ function parseStep(raw: unknown): CoordinatorProposalStep | string {
   };
 }
 
+/**
+ * Extract the first complete JSON object from a raw string. Providers can emit
+ * trailing text after a JSON envelope or repeat the envelope; scanning for the
+ * first balanced top-level `{...}` is deterministic and the extracted text is
+ * still parsed and validated strictly.
+ */
+function firstJsonObject(raw: string): string | undefined {
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  let start = -1;
+  for (let index = 0; index < raw.length; index++) {
+    const char = raw[index]!;
+    if (inString) {
+      if (escape) {
+        escape = false;
+      } else if (char === "\\") {
+        escape = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+    if (char === "{") {
+      if (depth === 0) start = index;
+      depth++;
+    } else if (char === "}") {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        return raw.slice(start, index + 1);
+      }
+    }
+  }
+  return undefined;
+}
+
 /** Deterministic parse of raw model output into a structured coordinator output. */
 export function parseCoordinatorOutput(
   raw: string,
@@ -229,11 +269,23 @@ export function parseCoordinatorOutput(
     .trim()
     .replace(/^```(?:json)?\s*/u, "")
     .replace(/\s*```$/u, "");
+  const candidates = [trimmed, firstJsonObject(trimmed)].filter(
+    (candidate): candidate is string => candidate !== undefined && candidate.length > 0,
+  );
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch (cause) {
-    return Result.fail({ kind: "malformed-json", detail: String(cause) });
+  let lastCause: unknown = undefined;
+  let success = false;
+  for (const candidate of candidates) {
+    try {
+      parsed = JSON.parse(candidate);
+      success = true;
+      break;
+    } catch (cause) {
+      lastCause = cause;
+    }
+  }
+  if (!success) {
+    return Result.fail({ kind: "malformed-json", detail: String(lastCause) });
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return Result.fail({

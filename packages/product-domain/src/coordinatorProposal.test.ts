@@ -95,6 +95,19 @@ it("parses a valid proposal and preserves exact model terms", () => {
   assert.equal(proposal.steps[0]!.checks[0], "git-status");
 });
 
+it("extracts the first complete envelope when a provider repeats or appends text", () => {
+  const envelope = validProposalJson();
+  const doubled = `${envelope}${envelope}`;
+  const parsed = Domain.parseCoordinatorOutput(doubled);
+  assert.equal(Result.isSuccess(parsed), true);
+  if (Result.isSuccess(parsed)) {
+    assert.equal(parsed.success.type, "proposal");
+  }
+  const withTrailing = `${envelope} and here is a note after the json`;
+  const trailing = Domain.parseCoordinatorOutput(withTrailing);
+  assert.equal(Result.isSuccess(trailing), true);
+});
+
 it("converts the proposal into a validated draft plan with exact models", () => {
   const proposal = parseOk(validProposalJson());
   const plan = Domain.proposalToStructuredPlan(proposal, CATALOGUE, "plan-c-1", NOW);
