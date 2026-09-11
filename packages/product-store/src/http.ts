@@ -364,6 +364,99 @@ export const AcceptanceGateWire = Schema.Struct({
   reasons: Schema.Array(Schema.String),
 });
 
+export const CoordinatorModelSelectionWire = Schema.Struct({
+  providerInstanceId: Schema.String,
+  providerModelId: Schema.String,
+});
+
+export const CoordinatorConversationWire = Schema.Struct({
+  conversationId: Schema.String,
+  projectId: Schema.String,
+  objective: Schema.String,
+  coordinatorModel: CoordinatorModelSelectionWire,
+  state: Schema.String,
+  activePlanId: Schema.optional(Schema.String),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+
+export const CoordinatorMessageWire = Schema.Struct({
+  messageId: Schema.String,
+  conversationId: Schema.String,
+  role: Schema.String,
+  content: Schema.String,
+  createdAt: Schema.String,
+});
+
+export const ConversationViewWire = Schema.Struct({
+  conversation: CoordinatorConversationWire,
+  messages: Schema.Array(CoordinatorMessageWire),
+});
+
+export const CoordinatorOutputWire = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("proposal") }),
+  Schema.Struct({ type: Schema.Literal("chat"), message: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("question"),
+    question: Schema.String,
+    reason: Schema.String,
+  }),
+]);
+
+export const StartConversationRequestWire = Schema.Struct({
+  conversationId: Schema.String,
+  projectId: Schema.String,
+  objective: Schema.String,
+  coordinatorModel: CoordinatorModelSelectionWire,
+});
+
+export const SendMessageRequestWire = Schema.Struct({
+  conversationId: Schema.String,
+  content: Schema.String,
+});
+
+export const ConversationTurnResultWire = Schema.Struct({
+  messageId: Schema.String,
+  reply: Schema.String,
+  output: CoordinatorOutputWire,
+  conversation: CoordinatorConversationWire,
+  draftPlan: Schema.optional(StructuredPlanWire),
+  unresolvedQuestions: Schema.Array(
+    Schema.Struct({ question: Schema.String, reason: Schema.String }),
+  ),
+  rejection: Schema.optional(Schema.String),
+});
+
+export const ProviderWire = Schema.Struct({
+  instanceId: Schema.String,
+  driver: Schema.String,
+  displayName: Schema.String,
+  enabled: Schema.Boolean,
+  installed: Schema.Boolean,
+  status: Schema.Union([
+    Schema.Literal("ready"),
+    Schema.Literal("warning"),
+    Schema.Literal("error"),
+    Schema.Literal("disabled"),
+    Schema.Literal("unknown"),
+  ]),
+  detail: Schema.optional(Schema.String),
+  capabilities: Schema.optional(Schema.Array(Schema.String)),
+  models: Schema.Array(
+    Schema.Struct({
+      slug: Schema.String,
+      name: Schema.String,
+      aliases: Schema.optional(Schema.Array(Schema.String)),
+      available: Schema.Boolean,
+      isDefault: Schema.optional(Schema.Boolean),
+      supportedReasoningSettings: Schema.optional(Schema.Array(Schema.String)),
+      capabilities: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  ),
+});
+
+export const ProviderCatalogueWire = Schema.Array(ProviderWire);
+
 // ---- Product HTTP errors ----
 
 export class ProductHttpValidationError extends Schema.TaggedErrorClass<ProductHttpValidationError>()(
@@ -516,6 +609,33 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
   .add(
     HttpApiEndpoint.get("reconcile", "/api/product/reconcile", {
       success: ReconcileResultWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("providers", "/api/product/providers", {
+      success: ProviderCatalogueWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("startConversation", "/api/product/conversations/start", {
+      payload: StartConversationRequestWire,
+      success: ConversationTurnResultWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("sendConversationMessage", "/api/product/conversations/message", {
+      payload: SendMessageRequestWire,
+      success: ConversationTurnResultWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("getConversation", "/api/product/conversations/:conversationId", {
+      params: Schema.Struct({ conversationId: Schema.String }),
+      success: ConversationViewWire,
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )

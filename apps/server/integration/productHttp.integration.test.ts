@@ -23,6 +23,9 @@ import {
 } from "@t3tools/contracts";
 import * as Domain from "@review-workspace-next/product-domain";
 import {
+  Coordinator,
+  CoordinatorContextSupplier,
+  CoordinatorLive,
   ProductDispatchLive,
   ProductRunLive,
   ProductStoreLive,
@@ -78,6 +81,33 @@ it.live("runs the durable plan/approval/dispatch flow over the product HTTP surf
       const workspaceDir = path.join(rootDir, "workspace");
       yield* fileSystem.makeDirectory(workspaceDir, { recursive: true });
 
+      const HarnessLayer = Layer.succeed(
+        Harness,
+        makeFakeHarness(
+          makeFakeHarnessState({
+            catalogue: [
+              {
+                instanceId: "codex",
+                driver: "codex",
+                displayName: "Codex",
+                enabled: true,
+                installed: true,
+                status: "ready",
+                capabilities: ["session-resume"],
+                models: [
+                  {
+                    slug: "gpt-5-codex",
+                    name: "GPT-5 Codex",
+                    aliases: ["terra"],
+                    available: true,
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+
       const routesLayer = HttpApiBuilder.layer(ProductHttpApi).pipe(
         Layer.provide(productHttpApiLayer),
         Layer.provide(ProductDispatchLive),
@@ -85,33 +115,26 @@ it.live("runs the durable plan/approval/dispatch flow over the product HTTP surf
         Layer.provide(ProductRunLive.pipe(Layer.provide(ProductStoreLive))),
         Layer.provide(VerificationLive.pipe(Layer.provide(ProductStoreLive))),
         Layer.provide(
+          CoordinatorLive.pipe(Layer.provide(ProductStoreLive), Layer.provide(HarnessLayer)),
+        ),
+        Layer.provide(
           Layer.succeed(
-            Harness,
-            makeFakeHarness(
-              makeFakeHarnessState({
-                catalogue: [
-                  {
-                    instanceId: "codex",
-                    driver: "codex",
-                    displayName: "Codex",
-                    enabled: true,
-                    installed: true,
-                    status: "ready",
-                    capabilities: ["session-resume"],
-                    models: [
-                      {
-                        slug: "gpt-5-codex",
-                        name: "GPT-5 Codex",
-                        aliases: ["terra"],
-                        available: true,
-                      },
-                    ],
-                  },
-                ],
-              }),
-            ),
+            CoordinatorContextSupplier,
+            CoordinatorContextSupplier.of({
+              supply: () =>
+                Effect.succeed({
+                  project: { id: "project-1", workspaceRoot: workspaceDir },
+                  gitStatus: "clean",
+                  checkDefinitions: [],
+                  planSummaries: [],
+                  runSummaries: [],
+                  catalogueSummary: "codex: gpt-5-codex",
+                  now: "2026-09-10T00:00:00.000Z",
+                }),
+            }),
           ),
         ),
+        Layer.provide(HarnessLayer),
         Layer.provide(authenticatedAuthLayer),
       );
       const appLayer = HttpRouter.serve(routesLayer, {

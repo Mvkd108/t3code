@@ -135,9 +135,11 @@ import {
 import { orchestrationHttpApiLayer } from "./orchestration/http.ts";
 import { productHttpApiLayer } from "./product/http.ts";
 import { VerificationLive } from "./product/verification.ts";
+import { CoordinatorContextSupplierLive } from "./product/coordinatorContext.ts";
 import { T3RuntimeLive } from "./product/t3Runtime.ts";
 import { T3HarnessLive } from "@review-workspace-next/harness-t3";
 import {
+  CoordinatorLive,
   ProductDispatchLive,
   ProductRunLive,
   ProductStoreLive,
@@ -576,6 +578,18 @@ export const makeRoutesLayer = Layer.mergeAll(
       Layer.provide(
         VerificationLive.pipe(
           Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+        ),
+      ),
+      Layer.provide(
+        CoordinatorLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+          Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+          Layer.provide(
+            CoordinatorContextSupplierLive.pipe(
+              Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+              Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+            ),
+          ),
         ),
       ),
       Layer.provide(

@@ -15,7 +15,12 @@ import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
 
 import { annotateEnvironmentRequest, requireEnvironmentScope } from "../auth/http.ts";
-import { ProductDispatch, ProductRun, ProductStore } from "@review-workspace-next/product-store";
+import {
+  Coordinator,
+  ProductDispatch,
+  ProductRun,
+  ProductStore,
+} from "@review-workspace-next/product-store";
 import { Harness } from "@review-workspace-next/harness";
 import { Verification } from "./verification.ts";
 import {
@@ -120,6 +125,34 @@ const failRun = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
   );
 };
 
+const failCoordinator = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
+  if (typeof error === "object" && error !== null && "kind" in error) {
+    const kind = (error as { kind: unknown }).kind;
+    if (typeof kind === "string") {
+      switch (kind) {
+        case "unknown-conversation":
+          return Effect.fail(notFound("conversation"));
+        case "conversation-exists":
+          return Effect.fail(conflict("conversation-exists"));
+        case "provider-not-found":
+        case "model-not-found":
+        case "coordinator-model-unavailable":
+          return Effect.fail(validation(`coordinator refused: ${kind}`));
+        case "proposal-rejected":
+        case "harness-failed":
+        case "provider-failed":
+        case "context-failed":
+          return Effect.logError("coordinator operation failed", { error }).pipe(
+            Effect.andThen(() => Effect.fail(internal("product.coordinator"))),
+          );
+      }
+    }
+  }
+  return Effect.logError("coordinator operation failed", { error }).pipe(
+    Effect.andThen(() => Effect.fail(internal("product.coordinator"))),
+  );
+};
+
 const failApproval = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
   if (typeof error === "object" && error !== null && "kind" in error) {
     const kind = (error as { kind: unknown }).kind;
@@ -143,8 +176,65 @@ export const productHttpApiLayer = HttpApiBuilder.group(
     const productRun = yield* ProductRun;
     const harness = yield* Harness;
     const verification = yield* Verification;
+    const coordinator = yield* Coordinator;
 
     return handlers
+      .handle(
+        "providers",
+        Effect.fn("product.providers")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          return yield* harness.discoverProviders.pipe(
+            Effect.catch((cause) => failInternal("product.providers", cause)),
+          );
+        }),
+      )
+      .handle(
+        "startConversation",
+        Effect.fn("product.startConversation")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          return yield* coordinator
+            .startConversation({
+              conversationId: args.payload.conversationId,
+              projectId: args.payload.projectId,
+              objective: args.payload.objective,
+              coordinatorModel: args.payload.coordinatorModel,
+              now,
+            })
+            .pipe(Effect.catch((error) => failCoordinator(error)));
+        }),
+      )
+      .handle(
+        "sendConversationMessage",
+        Effect.fn("product.sendConversationMessage")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          return yield* coordinator
+            .sendMessage({
+              conversationId: args.payload.conversationId,
+              content: args.payload.content,
+              now,
+            })
+            .pipe(Effect.catch((error) => failCoordinator(error)));
+        }),
+      )
+      .handle(
+        "getConversation",
+        Effect.fn("product.getConversation")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const view = yield* coordinator
+            .getConversation(args.params.conversationId)
+            .pipe(Effect.catch((cause) => failInternal("product.getConversation", cause)));
+          if (view._tag === "None") {
+            return yield* notFound("conversation");
+          }
+          return view.value;
+        }),
+      )
       .handle(
         "savePlan",
         Effect.fn("product.savePlan")(function* (args) {

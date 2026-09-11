@@ -31,6 +31,9 @@ import {
 } from "@t3tools/contracts";
 import * as Domain from "@review-workspace-next/product-domain";
 import {
+  Coordinator,
+  CoordinatorContextSupplier,
+  CoordinatorLive,
   ProductDispatchLive,
   ProductRunLive,
   ProductStore,
@@ -259,6 +262,29 @@ it.live(
               Layer.provide(
                 ProductStoreLive.pipe(Layer.provide(makeSqlitePersistenceLive(harness.dbPath))),
               ),
+            ),
+          ),
+          Layer.provide(
+            CoordinatorLive.pipe(
+              Layer.provide(ProductStoreLive),
+              Layer.provide(T3HarnessLive.pipe(Layer.provide(t3Layer))),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              CoordinatorContextSupplier,
+              CoordinatorContextSupplier.of({
+                supply: () =>
+                  Effect.succeed({
+                    project: { id: "project-harness-1", workspaceRoot: harness.workspaceDir },
+                    gitStatus: "clean",
+                    checkDefinitions: [],
+                    planSummaries: [],
+                    runSummaries: [],
+                    catalogueSummary: "codex: gpt-5-codex",
+                    now: NOW,
+                  }),
+              }),
             ),
           ),
           Layer.provide(authenticatedAuthLayer),

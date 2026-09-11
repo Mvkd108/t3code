@@ -222,6 +222,10 @@ export interface ProductStoreShape {
   readonly listCoordinatorMessages: (
     conversationId: string,
   ) => Effect.Effect<ReadonlyArray<CoordinatorMessage>, ProductStoreFailure>;
+  /** Bounded previous-plan summaries for the coordinator context. */
+  readonly listPlanSummaries: () => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
+  /** Bounded previous-run summaries for the coordinator context. */
+  readonly listRunSummaries: () => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
 }
 
 export class ProductStore extends Context.Service<ProductStore, ProductStoreShape>()(

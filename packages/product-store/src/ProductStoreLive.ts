@@ -657,6 +657,35 @@ const makeProductStore = Effect.gen(function* () {
           FROM review_coordinator_messages WHERE conversation_id = ${conversationId} ORDER BY created_at ASC, message_id ASC`,
   });
 
+  const PlanSummaryRow = Schema.Struct({
+    planId: Schema.String,
+    objective: Schema.String,
+    approvalState: Schema.String,
+  });
+
+  const RunSummaryRow = Schema.Struct({
+    runId: Schema.String,
+    stepId: Schema.String,
+    state: Schema.String,
+    providerModelId: Schema.String,
+  });
+
+  const listPlanSummaries = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: PlanSummaryRow,
+    execute: () =>
+      sql`SELECT plan_id AS "planId", objective, approval_state AS "approvalState"
+          FROM review_plans ORDER BY created_at DESC LIMIT 20`,
+  });
+
+  const listRunSummaries = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: RunSummaryRow,
+    execute: () =>
+      sql`SELECT run_id AS "runId", step_id AS "stepId", state, provider_model_id AS "providerModelId"
+          FROM review_runs ORDER BY created_at DESC LIMIT 20`,
+  });
+
   const saveApprovalAtomic: ProductStoreShape["saveApprovalAtomic"] = (planId, approval, now) =>
     sql
       .withTransaction(
@@ -1012,6 +1041,22 @@ const makeProductStore = Effect.gen(function* () {
           })),
         ),
         Effect.mapError(toStoreError("ProductStore.listCoordinatorMessages")),
+      ),
+    listPlanSummaries: () =>
+      listPlanSummaries(undefined).pipe(
+        Effect.map((rows) =>
+          rows.map((row) => `${row.planId} (${row.approvalState}): ${row.objective}`),
+        ),
+        Effect.mapError(toStoreError("ProductStore.listPlanSummaries")),
+      ),
+    listRunSummaries: () =>
+      listRunSummaries(undefined).pipe(
+        Effect.map((rows) =>
+          rows.map(
+            (row) => `${row.runId}/${row.stepId} [${row.state}] model ${row.providerModelId}`,
+          ),
+        ),
+        Effect.mapError(toStoreError("ProductStore.listRunSummaries")),
       ),
   };
 

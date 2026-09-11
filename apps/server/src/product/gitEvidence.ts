@@ -63,6 +63,16 @@ function lines(output: string): ReadonlyArray<string> {
 export const currentHead = (cwd: string): Effect.Effect<string, GitEvidenceError> =>
   git(cwd, ["rev-parse", "HEAD"]).pipe(Effect.map((value) => value.trim()));
 
+/** Short, bounded `git status --porcelain` summary for the coordinator context. */
+export const workingTreeSummary = (cwd: string): Effect.Effect<string, GitEvidenceError> =>
+  git(cwd, ["status", "--short"]).pipe(
+    Effect.map((output) => {
+      const entries = lines(output);
+      const truncated = entries.slice(0, 60);
+      return truncated.length > 0 ? truncated.join("\n") : "clean";
+    }),
+  );
+
 /** Tracked paths with modifications versus HEAD. */
 export const trackedChangedFiles = (
   cwd: string,
