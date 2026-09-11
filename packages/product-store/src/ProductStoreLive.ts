@@ -229,6 +229,8 @@ const ConversationRow = Schema.Struct({
   activePlanId: Schema.NullOr(Schema.String),
   activeProposalJson: Schema.NullOr(Schema.fromJsonString(Schema.Unknown)),
   coordinatorSessionId: Schema.NullOr(Schema.String),
+  pendingPermissionRequestId: Schema.NullOr(Schema.String),
+  pendingQuestionRequestId: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -257,6 +259,12 @@ function toConversation(row: Schema.Schema.Type<typeof ConversationRow>): Coordi
       : {}),
     ...(row.coordinatorSessionId !== null
       ? { coordinatorSessionId: row.coordinatorSessionId }
+      : {}),
+    ...(row.pendingPermissionRequestId !== null
+      ? { pendingPermissionRequestId: row.pendingPermissionRequestId }
+      : {}),
+    ...(row.pendingQuestionRequestId !== null
+      ? { pendingQuestionRequestId: row.pendingQuestionRequestId }
       : {}),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -727,17 +735,21 @@ const makeProductStore = Effect.gen(function* () {
       activePlanId: Schema.NullOr(Schema.String),
       activeProposalJson: Schema.NullOr(Schema.Unknown),
       coordinatorSessionId: Schema.NullOr(Schema.String),
+      pendingPermissionRequestId: Schema.NullOr(Schema.String),
+      pendingQuestionRequestId: Schema.NullOr(Schema.String),
       createdAt: Schema.String,
       updatedAt: Schema.String,
     }),
     execute: (row) =>
-      sql`INSERT INTO review_coordinator_conversations (conversation_id, project_id, objective, coordinator_instance_id, coordinator_model_id, state, active_plan_id, active_proposal_json, coordinator_session_id, created_at, updated_at)
-          VALUES (${row.conversationId}, ${row.projectId}, ${row.objective}, ${row.coordinatorInstanceId}, ${row.coordinatorModelId}, ${row.state}, ${row.activePlanId}, ${row.activeProposalJson}, ${row.coordinatorSessionId}, ${row.createdAt}, ${row.updatedAt})
+      sql`INSERT INTO review_coordinator_conversations (conversation_id, project_id, objective, coordinator_instance_id, coordinator_model_id, state, active_plan_id, active_proposal_json, coordinator_session_id, pending_permission_request_id, pending_question_request_id, created_at, updated_at)
+          VALUES (${row.conversationId}, ${row.projectId}, ${row.objective}, ${row.coordinatorInstanceId}, ${row.coordinatorModelId}, ${row.state}, ${row.activePlanId}, ${row.activeProposalJson}, ${row.coordinatorSessionId}, ${row.pendingPermissionRequestId}, ${row.pendingQuestionRequestId}, ${row.createdAt}, ${row.updatedAt})
           ON CONFLICT (conversation_id) DO UPDATE SET
             state = excluded.state,
             active_plan_id = excluded.active_plan_id,
             active_proposal_json = excluded.active_proposal_json,
             coordinator_session_id = excluded.coordinator_session_id,
+            pending_permission_request_id = excluded.pending_permission_request_id,
+            pending_question_request_id = excluded.pending_question_request_id,
             updated_at = excluded.updated_at`,
   });
 
@@ -750,6 +762,8 @@ const makeProductStore = Effect.gen(function* () {
                  coordinator_model_id AS "coordinatorModelId", state,
                  active_plan_id AS "activePlanId", active_proposal_json AS "activeProposalJson",
                  coordinator_session_id AS "coordinatorSessionId",
+                 pending_permission_request_id AS "pendingPermissionRequestId",
+                 pending_question_request_id AS "pendingQuestionRequestId",
                  created_at AS "createdAt", updated_at AS "updatedAt"
           FROM review_coordinator_conversations WHERE conversation_id = ${conversationId}`,
   });
@@ -1234,6 +1248,8 @@ const makeProductStore = Effect.gen(function* () {
         activeProposalJson:
           conversation.activeProposal !== undefined ? json(conversation.activeProposal) : null,
         coordinatorSessionId: conversation.coordinatorSessionId ?? null,
+        pendingPermissionRequestId: conversation.pendingPermissionRequestId ?? null,
+        pendingQuestionRequestId: conversation.pendingQuestionRequestId ?? null,
         createdAt: conversation.createdAt,
         updatedAt: conversation.updatedAt,
       }).pipe(Effect.mapError(toStoreError("ProductStore.saveConversation"))),

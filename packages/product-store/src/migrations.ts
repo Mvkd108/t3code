@@ -231,6 +231,16 @@ const addCoordinatorSessionId = Effect.gen(function* () {
   `;
 });
 
+const addCoordinatorPendingRequestIds = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    ALTER TABLE review_coordinator_conversations ADD COLUMN pending_permission_request_id TEXT
+  `;
+  yield* sql`
+    ALTER TABLE review_coordinator_conversations ADD COLUMN pending_question_request_id TEXT
+  `;
+});
+
 export const runProductStoreMigrations = Effect.fn(function* () {
   yield* Migrator.make({})({
     loader: Migrator.fromRecord({
@@ -241,6 +251,7 @@ export const runProductStoreMigrations = Effect.fn(function* () {
       "5_AddReviewPlanPipelineState": addReviewPlanPipelineState,
       "6_CreateReviewFrameworks": createReviewFrameworks,
       "7_AddCoordinatorSessionId": addCoordinatorSessionId,
+      "8_AddCoordinatorPendingRequestIds": addCoordinatorPendingRequestIds,
     }),
     table: REVIEW_MIGRATION_TABLE,
   });
