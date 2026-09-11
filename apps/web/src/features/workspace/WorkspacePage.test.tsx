@@ -6,7 +6,7 @@ vi.mock("~/components/ui/button", () => ({ Button: "button" }));
 vi.mock("~/components/ui/input", () => ({ Input: "input" }));
 vi.mock("~/components/ui/separator", () => ({ Separator: "hr" }));
 
-import { PlanPreview, RunPanel, type PlanPreviewProps } from "./WorkspacePage";
+import { PipelinePanel, PlanPreview, RunPanel, type PlanPreviewProps } from "./WorkspacePage";
 
 const plan = {
   planId: "plan-1",
@@ -95,5 +95,67 @@ describe("RunPanel", () => {
       <RunPanel run={null} onAnswer={vi.fn()} onCancel={vi.fn()} />,
     );
     expect(markup).toContain("No run selected yet.");
+  });
+
+  it("lists every question of a multi-question request", () => {
+    const multiRun = {
+      ...run,
+      events: [
+        ...run.events,
+        {
+          kind: "question",
+          at: "2026-09-11T00:00:00.002Z",
+          questions: [
+            { id: "target", prompt: "which target?" },
+            { id: "scope", prompt: "which scope?" },
+          ],
+        },
+      ],
+    };
+    const markup = renderToStaticMarkup(
+      <RunPanel run={multiRun} onAnswer={vi.fn()} onCancel={vi.fn()} />,
+    );
+    expect(markup).toContain("The agent asked several questions");
+    expect(markup).toContain("which target?");
+    expect(markup).toContain("which scope?");
+  });
+});
+
+describe("PipelinePanel", () => {
+  it("renders pipeline state and per-step statuses without a manual start", () => {
+    const markup = renderToStaticMarkup(
+      <PipelinePanel
+        plan={plan}
+        pipeline={{
+          planId: "plan-1",
+          state: "running",
+          approvalState: "approved",
+          steps: [
+            { stepId: "impl-0", state: "in-flight", dependencies: [], worktreePath: "C:/repo/wt" },
+          ],
+        }}
+        busy={false}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(markup).toContain("Running");
+    expect(markup).toContain("In flight");
+    expect(markup).toContain("C:/repo/wt");
+    expect(markup).toContain("Resume pipeline");
+  });
+
+  it("states that approval launches the whole pipeline, not per-step starts", () => {
+    const draft = { ...plan, approval: { state: "draft" } };
+    const markup = renderToStaticMarkup(
+      <PipelinePanel
+        plan={draft}
+        pipeline={null}
+        busy={false}
+        onResume={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(markup).toContain("Approval launches the whole pipeline");
   });
 });

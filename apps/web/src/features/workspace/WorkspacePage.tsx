@@ -28,6 +28,7 @@ import {
   type AcceptanceGateWire,
   type ConversationResultWire,
   type ConversationViewWire,
+  type PipelineStatusWire,
   type ProviderWire,
   type RunEntryWire,
   type RunSummaryWire,
@@ -74,14 +75,28 @@ const stateLabel: Record<string, string> = {
   completed: "Completed",
   failed: "Failed",
   cancelled: "Cancelled",
+  planned: "Planned",
+  complete: "Complete",
+  "in-flight": "In flight",
+  pending: "Waiting on dependency",
+  blocked: "Blocked",
 };
 
 function stateTone(state: string): "default" | "success" | "warning" | "destructive" | "info" {
-  if (state === "completed" || state === "approved") return "success";
-  if (state === "running" || state === "accepted" || state === "dispatching") return "info";
+  if (state === "completed" || state === "approved" || state === "complete") return "success";
+  if (
+    state === "running" ||
+    state === "accepted" ||
+    state === "dispatching" ||
+    state === "in-flight" ||
+    state === "planned"
+  ) {
+    return "info";
+  }
   if (
     state === "blocked-on-question" ||
     state === "blocked-on-permission" ||
+    state === "blocked" ||
     state === "needs-input" ||
     state === "needs-recovery-decision" ||
     state === "awaiting-approval" ||
@@ -108,9 +123,19 @@ export function WorkspacePage() {
   const [runDetail, setRunDetail] = useState<RunSummaryWire | null>(null);
   const [evidence, setEvidence] = useState<VerificationEvidenceWire | null>(null);
   const [gate, setGate] = useState<AcceptanceGateWire | null>(null);
+  const [pipeline, setPipeline] = useState<PipelineStatusWire | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const refreshPipeline = useCallback(async (planId: string | null) => {
+    if (!planId) return;
+    try {
+      setPipeline(await productApi.getPipeline(planId));
+    } catch {
+      // The plan may not have a pipeline record yet; ignore.
+    }
+  }, []);
 
   const refreshConversation = useCallback(async (id: string | null) => {
     if (!id) return;
@@ -316,6 +341,10 @@ export function WorkspacePage() {
     if (!lastResult?.draftPlan) return undefined;
     return lastResult.draftPlan as unknown as DraftPlanWire;
   }, [lastResult]);
+
+  useEffect(() => {
+    if (draftPlan?.planId) void refreshPipeline(draftPlan.planId);
+  }, [draftPlan?.planId, refreshPipeline, lastResult]);
 
   const selectedModels = useMemo(() => {
     const [instanceId] = model.split("/");
@@ -572,35 +601,27 @@ export function WorkspacePage() {
             </div>
 
             {draftPlan ? (
-              <div className="mt-4 rounded-lg border border-border bg-card p-4">
-                <h3 className="text-sm font-medium">Start a step</h3>
-                {draftPlan.steps.map((step) => (
-                  <div
-                    key={step.id}
-                    className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border p-3"
-                  >
-                    <span className="font-mono text-xs text-muted-foreground">{step.id}</span>
-                    <span className="text-sm">{step.objective}</span>
-                    <Badge variant={stateTone(draftPlan.approval.state)}>
-                      {stateText(draftPlan.approval.state)}
-                    </Badge>
-                    <div className="ml-auto">
-                      <Button
-                        size="sm"
-                        disabled={busy || draftPlan.approval.state !== "approved"}
-                        onClick={() => void startRun(draftPlan.planId, step.id)}
-                      >
-                        Start {step.id}
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-                {draftPlan.approval.state !== "approved" ? (
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    Approval is required before any step can run.
-                  </p>
-                ) : null}
-              </div>
+              <PipelinePanel
+                plan={draftPlan}
+                pipeline={pipeline}
+                busy={busy}
+                onResume={(planId) => {
+                  setBusy(true);
+                  void productApi
+                    .startPipeline(planId)
+                    .then((status) => setPipeline(status))
+                    .catch((cause) => setError(messageOf(cause)))
+                    .finally(() => setBusy(false));
+                }}
+                onCancel={(planId) => {
+                  setBusy(true);
+                  void productApi
+                    .cancelPipeline(planId)
+                    .then((status) => setPipeline(status))
+                    .catch((cause) => setError(messageOf(cause)))
+                    .finally(() => setBusy(false));
+                }}
+              />
             ) : null}
 
             <div className="mt-4">
@@ -799,6 +820,74 @@ export interface RunPanelProps {
   readonly run: RunSummaryWire | null;
   readonly onAnswer: (kind: "question" | "permission", requestId: string, answer: unknown) => void;
   readonly onCancel: (planId: string, stepId: string) => void;
+}
+
+export interface PipelinePanelProps {
+  readonly plan: DraftPlanWire;
+  readonly pipeline: PipelineStatusWire | null;
+  readonly busy: boolean;
+  readonly onResume: (planId: string) => void;
+  readonly onCancel: (planId: string) => void;
+}
+
+export function PipelinePanel({ plan, pipeline, busy, onResume, onCancel }: PipelinePanelProps) {
+  return (
+    <div className="mt-4 rounded-lg border border-border bg-card p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-sm font-medium">Pipeline</h3>
+        {pipeline ? (
+          <Badge variant={stateTone(pipeline.state)}>{stateText(pipeline.state)}</Badge>
+        ) : (
+          <Badge variant={stateTone(plan.approval.state)}>{stateText(plan.approval.state)}</Badge>
+        )}
+      </div>
+      <div className="mt-3 space-y-2">
+        {plan.steps.map((step) => {
+          const stepStatus = pipeline?.steps.find((entry) => entry.stepId === step.id);
+          const status =
+            stepStatus?.state ?? (plan.approval.state === "approved" ? "pending" : "blocked");
+          return (
+            <div
+              key={step.id}
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3"
+            >
+              <span className="font-mono text-xs text-muted-foreground">{step.id}</span>
+              <span className="text-sm">{step.objective}</span>
+              <Badge variant={stateTone(status)}>{stateText(status)}</Badge>
+              {stepStatus?.worktreePath ? (
+                <span className="font-mono text-xs text-muted-foreground">
+                  {stepStatus.worktreePath}
+                </span>
+              ) : null}
+              {stepStatus?.errorDetail ? (
+                <span className="text-xs text-destructive">{stepStatus.errorDetail}</span>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+      {plan.approval.state !== "approved" ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          Approval launches the whole pipeline; no step needs a manual start.
+        </p>
+      ) : null}
+      {pipeline && pipeline.state !== "complete" && pipeline.state !== "cancelled" ? (
+        <div className="mt-3 flex gap-2">
+          <Button size="sm" disabled={busy} onClick={() => onResume(plan.planId)}>
+            Resume pipeline
+          </Button>
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={busy}
+            onClick={() => onCancel(plan.planId)}
+          >
+            Cancel pipeline
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function RunPanel({ run, onAnswer, onCancel }: RunPanelProps) {

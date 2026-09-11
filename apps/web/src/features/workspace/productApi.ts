@@ -84,7 +84,30 @@ export const productApi = {
   acceptanceGate: (planId: string, stepId: string) =>
     get<AcceptanceGateWire>(`/api/product/runs/${planId}/${stepId}/acceptance-gate`),
   saveAcceptance: (payload: unknown) => post<null>("/api/product/acceptance", payload),
+  startPipeline: (planId: string) =>
+    post<PipelineStatusWire>(`/api/product/plans/${planId}/start`, {}),
+  getPipeline: (planId: string) => get<PipelineStatusWire>(`/api/product/plans/${planId}/pipeline`),
+  cancelPipeline: (planId: string) =>
+    post<PipelineStatusWire>(`/api/product/plans/${planId}/cancel`, {}),
 };
+
+export interface StepPipelineStatusWire {
+  readonly stepId: string;
+  readonly state: string;
+  readonly runState?: string | undefined;
+  readonly dependencies: ReadonlyArray<string>;
+  readonly worktreePath?: string | undefined;
+  readonly errorDetail?: string | undefined;
+}
+
+export interface PipelineStatusWire {
+  readonly planId: string;
+  readonly state: string;
+  readonly approvalState: string;
+  readonly startedAt?: string | undefined;
+  readonly terminalAt?: string | undefined;
+  readonly steps: ReadonlyArray<StepPipelineStatusWire>;
+}
 
 export interface ConversationResultWire {
   readonly messageId: string;
