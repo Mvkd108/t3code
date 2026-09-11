@@ -392,6 +392,41 @@ export const CreateCorrectionRequestWire = Schema.Struct({
   objective: Schema.String,
 });
 
+export const FrameworkDefinitionWire = Schema.Struct({
+  frameworkId: Schema.String,
+  version: Schema.Number,
+  name: Schema.String,
+  description: Schema.optional(Schema.String),
+  roles: Schema.Struct({
+    planner: Schema.Struct({
+      selector: Schema.Unknown,
+      alias: Schema.optional(Schema.String),
+    }),
+    prompter: Schema.Struct({
+      selector: Schema.Unknown,
+      alias: Schema.optional(Schema.String),
+    }),
+    implementers: Schema.Array(
+      Schema.Struct({ selector: Schema.Unknown, alias: Schema.optional(Schema.String) }),
+    ),
+    reviewer: Schema.Struct({
+      selector: Schema.Unknown,
+      alias: Schema.optional(Schema.String),
+    }),
+  }),
+  stages: Schema.Array(
+    Schema.Struct({
+      role: Schema.String,
+      count: Schema.optional(Schema.Number),
+      dependencies: Schema.optional(Schema.Array(Schema.String)),
+      parallelGroup: Schema.optional(Schema.String),
+    }),
+  ),
+  worktreeStrategy: Schema.String,
+  policy: Schema.Unknown,
+  createdAt: Schema.String,
+});
+
 export const ReconcileRunsWire = Schema.Array(
   Schema.Struct({
     runId: Schema.String,
@@ -762,6 +797,26 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
       params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
       payload: CreateCorrectionRequestWire,
       success: Schema.Struct({ planId: Schema.String }),
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("saveFramework", "/api/product/frameworks", {
+      payload: FrameworkDefinitionWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("listFrameworks", "/api/product/frameworks", {
+      success: Schema.Array(FrameworkDefinitionWire),
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("getFramework", "/api/product/frameworks/:frameworkId", {
+      params: Schema.Struct({ frameworkId: Schema.String }),
+      success: Schema.Array(FrameworkDefinitionWire),
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )

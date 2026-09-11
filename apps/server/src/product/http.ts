@@ -32,6 +32,7 @@ import {
   ProductHttpValidationError,
 } from "@review-workspace-next/product-store/http";
 import type {
+  FrameworkDefinition,
   HumanAcceptance,
   PlanApproval,
   ReviewFinding,
@@ -674,6 +675,36 @@ export const productHttpApiLayer = HttpApiBuilder.group(
             )
             .pipe(Effect.catch((cause) => failInternal("product.createCorrection.link", cause)));
           return { planId: correctionPlan.planId };
+        }),
+      )
+      .handle(
+        "saveFramework",
+        Effect.fn("product.saveFramework")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          yield* store
+            .putFramework(args.payload as FrameworkDefinition)
+            .pipe(Effect.catch((cause) => failInternal("product.saveFramework", cause)));
+        }),
+      )
+      .handle(
+        "listFrameworks",
+        Effect.fn("product.listFrameworks")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          return yield* store
+            .listFrameworks()
+            .pipe(Effect.catch((cause) => failInternal("product.listFrameworks", cause)));
+        }),
+      )
+      .handle(
+        "getFramework",
+        Effect.fn("product.getFramework")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          return yield* store
+            .listFrameworkVersions(args.params.frameworkId)
+            .pipe(Effect.catch((cause) => failInternal("product.getFramework", cause)));
         }),
       )
       .handle(

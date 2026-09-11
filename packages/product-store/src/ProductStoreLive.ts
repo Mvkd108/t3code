@@ -22,8 +22,10 @@ import {
   applyApproval,
   canonicalPath,
   computePlanFingerprint,
+  frameworkFingerprint,
   type CoordinatorConversation,
   type CoordinatorMessage,
+  type FrameworkDefinition,
   type HumanAcceptance,
   type PlanApproval,
   type StructuredPlan,
@@ -635,6 +637,59 @@ const makeProductStore = Effect.gen(function* () {
           WHERE plan_id = ${row.planId}`,
   });
 
+  const FrameworkRow = Schema.Struct({
+    frameworkId: Schema.String,
+    version: Schema.Number,
+    name: Schema.String,
+    definitionJson: Schema.fromJsonString(Schema.Unknown),
+  });
+
+  const insertFramework = SqlSchema.void({
+    Request: Schema.Struct({
+      frameworkId: Schema.String,
+      version: Schema.Number,
+      name: Schema.String,
+      definitionJson: Schema.Unknown,
+      fingerprint: Schema.String,
+      createdAt: Schema.String,
+    }),
+    execute: (row) =>
+      sql`INSERT INTO review_frameworks
+            (framework_id, version, name, definition_json, fingerprint, created_at)
+          VALUES (${row.frameworkId}, ${row.version}, ${row.name},
+                  ${json(row.definitionJson)}, ${row.fingerprint}, ${row.createdAt})`,
+  });
+
+  const findFramework = SqlSchema.findOneOption({
+    Request: Schema.Struct({ frameworkId: Schema.String, version: Schema.Number }),
+    Result: FrameworkRow,
+    execute: ({ frameworkId, version }) =>
+      sql`SELECT framework_id AS "frameworkId", version, name,
+                 definition_json AS "definitionJson"
+          FROM review_frameworks WHERE framework_id = ${frameworkId} AND version = ${version}`,
+  });
+
+  const listFrameworkVersions = SqlSchema.findAll({
+    Request: Schema.Struct({ frameworkId: Schema.String }),
+    Result: FrameworkRow,
+    execute: ({ frameworkId }) =>
+      sql`SELECT framework_id AS "frameworkId", version, name,
+                 definition_json AS "definitionJson"
+          FROM review_frameworks WHERE framework_id = ${frameworkId} ORDER BY version DESC`,
+  });
+
+  const listLatestFrameworks = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: FrameworkRow,
+    execute: () =>
+      sql`SELECT framework_id AS "frameworkId", version, name,
+                 definition_json AS "definitionJson"
+          FROM review_frameworks f
+          WHERE version = (SELECT MAX(version) FROM review_frameworks g
+                           WHERE g.framework_id = f.framework_id)
+          ORDER BY framework_id ASC`,
+  });
+
   const insertRunEvent = SqlSchema.void({
     Request: Schema.Struct({
       eventId: Schema.String,
@@ -1211,6 +1266,32 @@ const makeProductStore = Effect.gen(function* () {
       listPlanIds(undefined).pipe(
         Effect.map((rows) => rows.map((row) => row.planId)),
         Effect.mapError(toStoreError("ProductStore.listPlanIds")),
+      ),
+    putFramework: (framework) =>
+      insertFramework({
+        frameworkId: framework.frameworkId,
+        version: framework.version,
+        name: framework.name,
+        definitionJson: framework,
+        fingerprint: frameworkFingerprint(framework),
+        createdAt: framework.createdAt,
+      }).pipe(Effect.mapError(toStoreError("ProductStore.putFramework"))),
+    getFramework: (frameworkId, version) =>
+      findFramework({ frameworkId, version }).pipe(
+        Effect.map((row) =>
+          Option.map(row, (value) => value.definitionJson as FrameworkDefinition),
+        ),
+        Effect.mapError(toStoreError("ProductStore.getFramework")),
+      ),
+    listFrameworks: () =>
+      listLatestFrameworks(undefined).pipe(
+        Effect.map((rows) => rows.map((row) => row.definitionJson as FrameworkDefinition)),
+        Effect.mapError(toStoreError("ProductStore.listFrameworks")),
+      ),
+    listFrameworkVersions: (frameworkId) =>
+      listFrameworkVersions({ frameworkId }).pipe(
+        Effect.map((rows) => rows.map((row) => row.definitionJson as FrameworkDefinition)),
+        Effect.mapError(toStoreError("ProductStore.listFrameworkVersions")),
       ),
     listRunSummaries: () =>
       listRunSummaries(undefined).pipe(

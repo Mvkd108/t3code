@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import type {
   CoordinatorConversation,
   CoordinatorMessage,
+  FrameworkDefinition,
   HumanAcceptance,
   LeaseError,
   PlanApproval,
@@ -252,6 +253,23 @@ export interface ProductStoreShape {
   readonly listPlanIds: () => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
   /** Bounded previous-run summaries for the coordinator context. */
   readonly listRunSummaries: () => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
+
+  /** Write a framework version; a version that already exists is refused (immutable). */
+  readonly putFramework: (
+    framework: FrameworkDefinition,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly getFramework: (
+    frameworkId: string,
+    version: number,
+  ) => Effect.Effect<Option.Option<FrameworkDefinition>, ProductStoreFailure>;
+  /** Most recently written version per framework id. */
+  readonly listFrameworks: () => Effect.Effect<
+    ReadonlyArray<FrameworkDefinition>,
+    ProductStoreFailure
+  >;
+  readonly listFrameworkVersions: (
+    frameworkId: string,
+  ) => Effect.Effect<ReadonlyArray<FrameworkDefinition>, ProductStoreFailure>;
 }
 
 export class ProductStore extends Context.Service<ProductStore, ProductStoreShape>()(

@@ -205,6 +205,23 @@ const addReviewPlanPipelineState = Effect.gen(function* () {
   `;
 });
 
+// Versioned framework definitions: (framework_id, version) is the primary key
+// so editing always writes a new version and old versions stay readable.
+const createReviewFrameworks = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS review_frameworks (
+      framework_id TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      definition_json TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (framework_id, version)
+    )
+  `;
+});
+
 export const runProductStoreMigrations = Effect.fn(function* () {
   yield* Migrator.make({})({
     loader: Migrator.fromRecord({
@@ -213,6 +230,7 @@ export const runProductStoreMigrations = Effect.fn(function* () {
       "3_CreateCoordinatorTables": createCoordinatorTables,
       "4_AddReviewPlanObjective": addReviewPlanObjective,
       "5_AddReviewPlanPipelineState": addReviewPlanPipelineState,
+      "6_CreateReviewFrameworks": createReviewFrameworks,
     }),
     table: REVIEW_MIGRATION_TABLE,
   });

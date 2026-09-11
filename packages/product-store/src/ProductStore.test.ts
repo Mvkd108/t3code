@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import type {
+  FrameworkDefinition,
   HumanAcceptance,
   PlanApproval,
   ReviewFinding,
@@ -129,6 +130,78 @@ it.layer(ProductStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()
         }
         const all = yield* store.listCheckDefinitions();
         assert.equal(all.length, 1);
+      }),
+    );
+
+    it.effect("framework versions are immutable and the latest is listed", () =>
+      Effect.gen(function* () {
+        const store = yield* ProductStore;
+        const v1: FrameworkDefinition = {
+          frameworkId: "framework-1",
+          version: 1,
+          name: "Framework 1",
+          roles: {
+            planner: {
+              selector: { kind: "exact", providerInstanceId: "codex", providerModelId: "sol" },
+            },
+            prompter: {
+              selector: { kind: "exact", providerInstanceId: "codex", providerModelId: "mini" },
+            },
+            implementers: [
+              {
+                selector: { kind: "exact", providerInstanceId: "codex", providerModelId: "terra" },
+              },
+            ],
+            reviewer: {
+              selector: {
+                kind: "exact",
+                providerInstanceId: "claudeAgent",
+                providerModelId: "opus",
+              },
+            },
+          },
+          stages: [{ role: "planner" }, { role: "implementer" }, { role: "reviewer" }],
+          worktreeStrategy: "isolated-per-writer",
+          policy: {
+            requiredPermissions: [],
+            approvalGates: [],
+            trustedChecks: [],
+            retryLimit: 0,
+            timeoutMs: 60_000,
+            questionRouting: { implementerToRoles: [], escalateToOperator: [] },
+            correctionRouting: "same-worktree",
+            fallback: { allowUnavailableFallbackToDefault: false },
+          },
+          createdAt: NOW,
+        };
+        yield* store.putFramework(v1);
+        const loaded = yield* store.getFramework("framework-1", 1);
+        assert.equal(Option.isSome(loaded), true);
+        if (Option.isSome(loaded)) {
+          const selector = loaded.value.roles.reviewer.selector;
+          if (selector.kind === "exact") {
+            assert.equal(selector.providerModelId, "opus");
+          }
+        }
+
+        // Editing writes a new version; the old version stays readable.
+        const v2 = { ...v1, version: 2, name: "Framework 1 v2" };
+        yield* store.putFramework(v2);
+        const v2Loaded = yield* store.getFramework("framework-1", 2);
+        assert.equal(Option.isSome(v2Loaded), true);
+        const v1Again = yield* store.getFramework("framework-1", 1);
+        assert.equal(Option.isSome(v1Again), true);
+        if (Option.isSome(v1Again)) assert.equal(v1Again.value.name, "Framework 1");
+
+        // Re-writing an existing version is refused (the unique key collides).
+        const outcome = yield* Effect.exit(store.putFramework(v1));
+        assert.equal(Exit.isFailure(outcome), true);
+
+        const latest = yield* store.listFrameworks();
+        assert.equal(latest.length, 1);
+        assert.equal(latest[0]?.version, 2);
+        const versions = yield* store.listFrameworkVersions("framework-1");
+        assert.equal(versions.length, 2);
       }),
     );
 
