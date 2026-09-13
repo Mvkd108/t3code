@@ -191,3 +191,26 @@ function readWorkingTreeFile(cwd: string, path: string): Effect.Effect<string, n
     Effect.catch(() => Effect.succeed("")),
   );
 }
+
+/** Unified diff for one path versus HEAD (new-file diff for untracked paths). */
+export const fileDiff = (cwd: string, path: string): Effect.Effect<string, GitEvidenceError> =>
+  untrackedFiles(cwd).pipe(
+    Effect.flatMap((untracked) =>
+      untracked.includes(path)
+        ? readWorkingTreeFile(cwd, path).pipe(
+            Effect.map((content) =>
+              content.length > 0
+                ? `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n${content
+                    .split("\n")
+                    .map((line) => `+${line}`)
+                    .join("\n")}\n`
+                : "",
+            ),
+            Effect.mapError(
+              (cause): GitEvidenceError =>
+                new GitEvidenceError({ operation: `read ${path}`, detail: String(cause) }),
+            ),
+          )
+        : git(cwd, ["diff", "HEAD", "--", path]),
+    ),
+  );

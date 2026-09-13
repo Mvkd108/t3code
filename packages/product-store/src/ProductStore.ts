@@ -274,6 +274,26 @@ export interface ProductStoreShape {
     worktreePath: string,
   ) => Effect.Effect<void, ProductStoreFailure>;
 
+  /** Hash-bound per-file reviewed state for a run. */
+  readonly saveReviewedFile: (
+    runId: string,
+    filePath: string,
+    patchHash: string,
+    reviewedAt: string,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly loadReviewedFiles: (runId: string) => Effect.Effect<
+    ReadonlyArray<{
+      readonly filePath: string;
+      readonly patchHash: string;
+      readonly reviewedAt: string;
+    }>,
+    ProductStoreFailure
+  >;
+  readonly removeReviewedFile: (
+    runId: string,
+    filePath: string,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+
   /** Write a framework version; a version that already exists is refused (immutable). */
   readonly putFramework: (
     framework: FrameworkDefinition,

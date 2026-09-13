@@ -662,6 +662,43 @@ export const productHttpApiLayer = HttpApiBuilder.group(
         }),
       )
       .handle(
+        "reviewDetail",
+        Effect.fn("product.reviewDetail")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          return yield* verification
+            .reviewDetail(args.params.planId, args.params.stepId)
+            .pipe(Effect.catch((cause) => failInternal("product.reviewDetail", cause)));
+        }),
+      )
+      .handle(
+        "perFileDiff",
+        Effect.fn("product.perFileDiff")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          return yield* verification
+            .perFileDiff(args.params.planId, args.params.stepId, args.payload.path)
+            .pipe(Effect.catch((cause) => failInternal("product.perFileDiff", cause)));
+        }),
+      )
+      .handle(
+        "setFileReviewed",
+        Effect.fn("product.setFileReviewed")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          yield* verification
+            .setFileReviewed(
+              args.params.planId,
+              args.params.stepId,
+              args.payload.path,
+              args.payload.reviewed,
+              now,
+            )
+            .pipe(Effect.catch((cause) => failInternal("product.setFileReviewed", cause)));
+        }),
+      )
+      .handle(
         "cancelRun",
         Effect.fn("product.cancelRun")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);

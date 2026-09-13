@@ -1369,6 +1369,35 @@ const makeProductStore = Effect.gen(function* () {
       sql`
         DELETE FROM review_archived_worktrees WHERE worktree_path = ${worktreePath}
       `.pipe(Effect.mapError(toStoreError("ProductStore.removeArchivedWorktree"))),
+    saveReviewedFile: (runId, filePath, patchHash, reviewedAt) =>
+      sql`
+        INSERT INTO review_reviewed_files (run_id, file_path, patch_hash, reviewed_at)
+        VALUES (${runId}, ${filePath}, ${patchHash}, ${reviewedAt})
+        ON CONFLICT (run_id, file_path) DO UPDATE SET
+          patch_hash = excluded.patch_hash,
+          reviewed_at = excluded.reviewed_at
+      `.pipe(Effect.mapError(toStoreError("ProductStore.saveReviewedFile"))),
+    loadReviewedFiles: (runId) => {
+      const rows = SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({
+          filePath: Schema.String,
+          patchHash: Schema.String,
+          reviewedAt: Schema.String,
+        }),
+        execute: () =>
+          sql`
+            SELECT file_path AS "filePath", patch_hash AS "patchHash", reviewed_at AS "reviewedAt"
+            FROM review_reviewed_files WHERE run_id = ${runId}
+            ORDER BY file_path ASC
+          `,
+      });
+      return rows(undefined).pipe(Effect.mapError(toStoreError("ProductStore.loadReviewedFiles")));
+    },
+    removeReviewedFile: (runId, filePath) =>
+      sql`
+        DELETE FROM review_reviewed_files WHERE run_id = ${runId} AND file_path = ${filePath}
+      `.pipe(Effect.mapError(toStoreError("ProductStore.removeReviewedFile"))),
   };
 
   return store;

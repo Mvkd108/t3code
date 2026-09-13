@@ -257,6 +257,23 @@ export const runProductStoreMigrations = Effect.fn(function* () {
   `;
   });
 
+  // Per-file reviewed state, bound to the patch hash the reviewer actually saw.
+  // When the patch changes (or the file leaves the change set), the reviewed row
+  // is reset — a reviewed marker is only valid while the reviewed patch is
+  // unchanged.
+  const createReviewReviewedFiles = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+    CREATE TABLE IF NOT EXISTS review_reviewed_files (
+      run_id TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      patch_hash TEXT NOT NULL,
+      reviewed_at TEXT NOT NULL,
+      PRIMARY KEY (run_id, file_path)
+    )
+  `;
+  });
+
   yield* Migrator.make({})({
     loader: Migrator.fromRecord({
       "1_CreateReviewStore": createReviewStoreTables,
@@ -268,6 +285,7 @@ export const runProductStoreMigrations = Effect.fn(function* () {
       "7_AddCoordinatorSessionId": addCoordinatorSessionId,
       "8_AddCoordinatorPendingRequestIds": addCoordinatorPendingRequestIds,
       "9_CreateReviewArchivedWorktrees": createReviewArchivedWorktrees,
+      "10_CreateReviewReviewedFiles": createReviewReviewedFiles,
     }),
     table: REVIEW_MIGRATION_TABLE,
   });

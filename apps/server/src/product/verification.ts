@@ -31,6 +31,7 @@ import {
   changedFileIdentity,
   conflictedPaths,
   currentHead,
+  fileDiff,
   GitEvidenceError,
   trackedChangedFiles,
   untrackedFiles,
@@ -40,6 +41,22 @@ export interface VerifyRunInput {
   readonly runId: string;
   readonly stepId: string;
   readonly now: string;
+}
+
+export interface MergeReadiness {
+  readonly ready: boolean;
+  readonly reasons: ReadonlyArray<string>;
+}
+
+export interface ReviewDetail {
+  readonly evidence: VerificationEvidence;
+  readonly reviewedFiles: ReadonlyArray<{
+    readonly filePath: string;
+    readonly patchHash: string;
+    readonly reviewedAt: string;
+    readonly current: boolean;
+  }>;
+  readonly mergeReadiness: MergeReadiness;
 }
 
 export interface AcceptanceGate {
@@ -63,6 +80,25 @@ export interface VerificationShape {
   readonly canAccept: (
     input: VerifyRunInput,
   ) => Effect.Effect<AcceptanceGate, VerificationError | ProductStoreFailure>;
+  readonly reviewDetail: (
+    runId: string,
+    stepId: string,
+  ) => Effect.Effect<ReviewDetail, VerificationError | ProductStoreFailure>;
+  readonly perFileDiff: (
+    runId: string,
+    stepId: string,
+    path: string,
+  ) => Effect.Effect<
+    { readonly path: string; readonly diff: string },
+    VerificationError | ProductStoreFailure
+  >;
+  readonly setFileReviewed: (
+    runId: string,
+    stepId: string,
+    path: string,
+    reviewed: boolean,
+    now: string,
+  ) => Effect.Effect<void, VerificationError | ProductStoreFailure>;
 }
 
 export class Verification extends Context.Service<Verification, VerificationShape>()(
@@ -165,6 +201,12 @@ const makeVerification = Effect.gen(function* () {
         capturedAt: input.now,
       };
       yield* store.saveEvidence(evidence);
+      yield* reconcileReviewedState(
+        run.worktreePath,
+        input.runId,
+        gitState.changedFiles,
+        input.now,
+      );
       return evidence;
     });
 
@@ -173,6 +215,140 @@ const makeVerification = Effect.gen(function* () {
       const all = yield* store.loadEvidenceByRun(runId);
       return optionFromNullable(all.at(-1));
     });
+
+  // A reviewed marker is valid only while the reviewed patch is unchanged: the
+  // host hashes each changed file and resets markers whose patch changed or
+  // that left the change set.
+  const currentPatchHash = Effect.fn("verification.currentPatchHash")(function* (
+    worktreePath: string,
+    path: string,
+  ) {
+    const untracked = yield* untrackedFiles(worktreePath).pipe(
+      Effect.catch(() => Effect.succeed([] as ReadonlyArray<string>)),
+    );
+    return yield* changedFileIdentity(
+      worktreePath,
+      path,
+      untracked.includes(path) ? "??" : "M",
+      untracked.includes(path),
+    ).pipe(
+      Effect.map((identity) => identity.patchHash),
+      Effect.catch(() => Effect.succeed("")),
+    );
+  });
+
+  const reconcileReviewedState = Effect.fn("verification.reconcileReviewedState")(function* (
+    worktreePath: string,
+    runId: string,
+    changedFiles: ReadonlyArray<string>,
+    now: string,
+  ) {
+    const reviewed = yield* store.loadReviewedFiles(runId);
+    if (reviewed.length === 0) return;
+    const currentHashes = new Map<string, string>();
+    for (const file of changedFiles) {
+      currentHashes.set(file, yield* currentPatchHash(worktreePath, file));
+    }
+    for (const entry of reviewed) {
+      const current = currentHashes.get(entry.filePath);
+      if (current === undefined || current !== entry.patchHash) {
+        yield* store.removeReviewedFile(runId, entry.filePath);
+      }
+    }
+    void now;
+  });
+
+  const requireRunWithEvidence = Effect.fn("verification.requireRunWithEvidence")(function* (
+    runId: string,
+    stepId: string,
+  ) {
+    const stored = yield* store.loadRunState(runId, stepId);
+    if (Option.isNone(stored)) {
+      return yield* Effect.fail({
+        kind: "unknown-run",
+        runId,
+        stepId,
+      } satisfies VerificationError);
+    }
+    const evidence = yield* latestEvidence(runId, stepId);
+    if (Option.isNone(evidence)) {
+      return yield* Effect.fail({
+        kind: "check-failed",
+        detail: "no verification evidence has been captured",
+      } satisfies VerificationError);
+    }
+    return { run: stored.value, evidence: evidence.value };
+  });
+
+  const reviewDetail: VerificationShape["reviewDetail"] = Effect.fn("verification.reviewDetail")(
+    function* (runId, stepId) {
+      const { run, evidence } = yield* requireRunWithEvidence(runId, stepId);
+      yield* reconcileReviewedState(
+        run.worktreePath,
+        runId,
+        evidence.changedFiles,
+        evidence.capturedAt,
+      );
+      const reviewed = yield* store.loadReviewedFiles(runId);
+      const reviewedSet = new Set(reviewed.map((entry) => entry.filePath));
+      const reviewedFiles = reviewed.map((entry) => ({
+        ...entry,
+        current: evidence.changedFiles.includes(entry.filePath) && reviewedSet.has(entry.filePath),
+      }));
+      const reasons: Array<string> = [];
+      if (evidence.conflicts.length > 0) {
+        reasons.push(`unresolved conflicts in ${evidence.conflicts.map((c) => c.path).join(", ")}`);
+      }
+      if (evidence.trustedCheckResults.some((result) => result.status === "failed")) {
+        reasons.push("a required trusted check failed");
+      }
+      if (
+        evidence.reviewFindings.some(
+          (f) => f.severity === "blocking" && f.correctionRunId === undefined,
+        )
+      ) {
+        reasons.push("an unresolved blocking review finding exists");
+      }
+      return {
+        evidence,
+        reviewedFiles,
+        mergeReadiness: { ready: reasons.length === 0, reasons },
+      };
+    },
+  );
+
+  const perFileDiff: VerificationShape["perFileDiff"] = Effect.fn("verification.perFileDiff")(
+    function* (runId, stepId, path) {
+      const { run, evidence } = yield* requireRunWithEvidence(runId, stepId);
+      // Client-supplied paths cannot escape the verified change set.
+      if (!evidence.changedFiles.includes(path)) {
+        return yield* Effect.fail({
+          kind: "check-failed",
+          detail: `path is not part of the verified change set: ${path}`,
+        } satisfies VerificationError);
+      }
+      const diff = yield* fileDiff(run.worktreePath, path).pipe(Effect.mapError(gitError));
+      return { path, diff };
+    },
+  );
+
+  const setFileReviewed: VerificationShape["setFileReviewed"] = Effect.fn(
+    "verification.setFileReviewed",
+  )(function* (runId, stepId, path, reviewed, now) {
+    const { run, evidence } = yield* requireRunWithEvidence(runId, stepId);
+    if (!evidence.changedFiles.includes(path)) {
+      return yield* Effect.fail({
+        kind: "check-failed",
+        detail: `path is not part of the verified change set: ${path}`,
+      } satisfies VerificationError);
+    }
+    if (!reviewed) {
+      yield* store.removeReviewedFile(runId, path);
+      return;
+    }
+    const patchHash = yield* currentPatchHash(run.worktreePath, path);
+    yield* store.saveReviewedFile(runId, path, patchHash, now);
+  });
 
   const canAccept: VerificationShape["canAccept"] = (input) =>
     Effect.gen(function* () {
@@ -230,7 +406,7 @@ const makeVerification = Effect.gen(function* () {
       return { allowed: reasons.length === 0, reasons };
     });
 
-  return { verifyRun, latestEvidence, canAccept };
+  return { verifyRun, latestEvidence, canAccept, reviewDetail, perFileDiff, setFileReviewed };
 });
 
 export const VerificationLive = Layer.effect(Verification, makeVerification);

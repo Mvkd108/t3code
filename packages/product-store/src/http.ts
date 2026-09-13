@@ -405,6 +405,34 @@ export const DecideRecoveryRequestWire = Schema.Struct({
   reason: Schema.String,
 });
 
+export const ReviewedFileWire = Schema.Struct({
+  filePath: Schema.String,
+  patchHash: Schema.String,
+  reviewedAt: Schema.String,
+  current: Schema.Boolean,
+});
+
+export const MergeReadinessWire = Schema.Struct({
+  ready: Schema.Boolean,
+  reasons: Schema.Array(Schema.String),
+});
+
+export const ReviewDetailWire = Schema.Struct({
+  evidence: VerificationEvidenceWire,
+  reviewedFiles: Schema.Array(ReviewedFileWire),
+  mergeReadiness: MergeReadinessWire,
+});
+
+export const DiffResultWire = Schema.Struct({
+  path: Schema.String,
+  diff: Schema.String,
+});
+
+export const SetReviewedRequestWire = Schema.Struct({
+  path: Schema.String,
+  reviewed: Schema.Boolean,
+});
+
 export const ArchiveWorktreeRequestWire = Schema.Struct({
   worktreePath: Schema.String,
 });
@@ -442,6 +470,7 @@ export const AttentionItemWire = Schema.Struct({
   stepId: Schema.optional(Schema.String),
   worktreePath: Schema.optional(Schema.String),
   detail: Schema.optional(Schema.String),
+  planFingerprint: Schema.optional(Schema.String),
 });
 
 export const ProjectOverviewWire = Schema.Struct({
@@ -906,6 +935,29 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
         error: ProductHttpErrors,
       },
     ).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("reviewDetail", "/api/product/runs/:planId/:stepId/review", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      success: ReviewDetailWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("perFileDiff", "/api/product/runs/:planId/:stepId/diff", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      payload: Schema.Struct({ path: Schema.String }),
+      success: DiffResultWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("setFileReviewed", "/api/product/runs/:planId/:stepId/files/reviewed", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      payload: SetReviewedRequestWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
     HttpApiEndpoint.post("cancelRun", "/api/product/runs/:planId/:stepId/cancel", {

@@ -16,6 +16,7 @@ import * as NodePath from "node:path";
 
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
@@ -341,6 +342,97 @@ it.live("detects unresolved conflicts", () =>
             now: NOW,
           });
           assert.equal(gate.allowed, false);
+        }),
+        layer(dbPath),
+      );
+    }),
+  ),
+);
+
+it.live("per-file diff serves only files in the verified change set", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { worktree, dbPath } = yield* Effect.promise(async () => {
+        const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "verify-diff-"));
+        const dir = NodePath.join(root, "repo");
+        NodeFS.mkdirSync(dir, { recursive: true });
+        initRepo(dir);
+        NodeFS.writeFileSync(
+          NodePath.join(dir, "main.py"),
+          "def add(a, b):\n    return a + b\n",
+          "utf8",
+        );
+        return { worktree: dir, dbPath: NodePath.join(root, "state.sqlite") };
+      });
+
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          const verification = yield* Verification;
+          yield* store.saveCheckDefinition(gitStatusCheck(worktree), NOW);
+          yield* seedRun(store, worktree);
+          yield* verification.verifyRun({ runId: "plan-verify-1", stepId: "impl-0", now: NOW });
+          const diff = yield* verification.perFileDiff("plan-verify-1", "impl-0", "main.py");
+          assert.equal(diff.diff.includes("+def add"), true);
+          // A client-supplied path outside the change set is refused.
+          const escape = yield* Effect.exit(
+            verification.perFileDiff("plan-verify-1", "impl-0", "../secrets.env"),
+          );
+          assert.equal(Exit.isFailure(escape), true);
+        }),
+        layer(dbPath),
+      );
+    }),
+  ),
+);
+
+it.live("a reviewed marker resets when the patch changes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { worktree, dbPath } = yield* Effect.promise(async () => {
+        const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "verify-review-"));
+        const dir = NodePath.join(root, "repo");
+        NodeFS.mkdirSync(dir, { recursive: true });
+        initRepo(dir);
+        NodeFS.writeFileSync(
+          NodePath.join(dir, "main.py"),
+          "def add(a, b):\n    return a + b\n",
+          "utf8",
+        );
+        return { worktree: dir, dbPath: NodePath.join(root, "state.sqlite") };
+      });
+
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          const verification = yield* Verification;
+          yield* store.saveCheckDefinition(gitStatusCheck(worktree), NOW);
+          yield* seedRun(store, worktree);
+          yield* verification.verifyRun({ runId: "plan-verify-1", stepId: "impl-0", now: NOW });
+          yield* verification.setFileReviewed("plan-verify-1", "impl-0", "main.py", true, NOW);
+          let reviewed = yield* store.loadReviewedFiles("plan-verify-1");
+          assert.equal(reviewed.length, 1);
+          assert.equal(reviewed[0]!.filePath, "main.py");
+
+          // Change the patch: the reviewed marker must reset on re-verification.
+          NodeFS.writeFileSync(
+            NodePath.join(worktree, "main.py"),
+            "def add(a, b):\n    return a + b\n\ndef multiply(a, b):\n    return a * b\n",
+            "utf8",
+          );
+          yield* verification.verifyRun({ runId: "plan-verify-1", stepId: "impl-0", now: NOW });
+          reviewed = yield* store.loadReviewedFiles("plan-verify-1");
+          assert.equal(reviewed.length, 0);
+
+          // Mark reviewed again on the new patch; the marker now sticks.
+          yield* verification.setFileReviewed("plan-verify-1", "impl-0", "main.py", true, NOW);
+          reviewed = yield* store.loadReviewedFiles("plan-verify-1");
+          assert.equal(reviewed.length, 1);
+
+          // Unmarking removes it.
+          yield* verification.setFileReviewed("plan-verify-1", "impl-0", "main.py", false, NOW);
+          reviewed = yield* store.loadReviewedFiles("plan-verify-1");
+          assert.equal(reviewed.length, 0);
         }),
         layer(dbPath),
       );
