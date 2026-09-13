@@ -331,7 +331,10 @@ const makeT3Harness = Effect.gen(function* () {
     backend
       .createWorktree({
         cwd: input.projectPath,
-        refName: input.branch ?? "t3code/product",
+        // Create a new branch for the worktree (the git core refuses to check
+        // out a ref that does not exist yet, so the branch must be created).
+        newRefName: input.branch ?? "t3code/product",
+        refName: input.baseBranch ?? "HEAD",
         path: input.path ?? null,
         ...(input.baseBranch !== undefined ? { baseRefName: input.baseBranch } : {}),
       })

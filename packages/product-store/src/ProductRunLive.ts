@@ -295,6 +295,8 @@ const makeProductRun = Effect.gen(function* () {
       .createWorktree({
         projectPath: project.value.workspaceRoot,
         path: allocated,
+        // One new branch per step so parallel implementers never collide.
+        branch: `${planId}-${stepId}`.replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 100),
       })
       .pipe(Effect.mapError((error) => harnessError("create-worktree", error)));
     return { worktreePath: canonicalPath(created.worktreePath) };
