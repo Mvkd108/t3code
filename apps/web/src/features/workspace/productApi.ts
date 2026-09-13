@@ -91,14 +91,14 @@ export const productApi = {
   loadPlan: (planId: string) => get<PlanWire>(`/api/product/plans/${planId}`),
   verifyRun: (planId: string, stepId: string) =>
     post<VerificationEvidenceWire>(`/api/product/runs/${planId}/${stepId}/verify`, {}),
-  latestEvidence: (planId: string, stepId: string) =>
-    get<VerificationEvidenceWire>(`/api/product/runs/${planId}/${stepId}/evidence`),
   reviewDetail: (planId: string, stepId: string) =>
     get<ReviewDetailWire>(`/api/product/runs/${planId}/${stepId}/review`),
   perFileDiff: (planId: string, stepId: string, path: string) =>
     post<DiffResultWire>(`/api/product/runs/${planId}/${stepId}/diff`, { path }),
   setFileReviewed: (planId: string, stepId: string, path: string, reviewed: boolean) =>
     post<null>(`/api/product/runs/${planId}/${stepId}/files/reviewed`, { path, reviewed }),
+  latestEvidence: (planId: string, stepId: string) =>
+    get<VerificationEvidenceWire>(`/api/product/runs/${planId}/${stepId}/evidence`),
   acceptanceGate: (planId: string, stepId: string) =>
     get<AcceptanceGateWire>(`/api/product/runs/${planId}/${stepId}/acceptance-gate`),
   saveAcceptance: (payload: unknown) => post<null>("/api/product/acceptance", payload),
@@ -478,6 +478,29 @@ export interface VerificationEvidenceWire {
 export interface AcceptanceGateWire {
   readonly allowed: boolean;
   readonly reasons: ReadonlyArray<string>;
+}
+
+export interface ReviewedFileWire {
+  readonly filePath: string;
+  readonly patchHash: string;
+  readonly reviewedAt: string;
+  readonly current: boolean;
+}
+
+export interface MergeReadinessWire {
+  readonly ready: boolean;
+  readonly reasons: ReadonlyArray<string>;
+}
+
+export interface ReviewDetailWire {
+  readonly evidence: VerificationEvidenceWire;
+  readonly reviewedFiles: ReadonlyArray<ReviewedFileWire>;
+  readonly mergeReadiness: MergeReadinessWire;
+}
+
+export interface DiffResultWire {
+  readonly path: string;
+  readonly diff: string;
 }
 
 export interface ReviewDetailWire {
