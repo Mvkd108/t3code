@@ -13,6 +13,7 @@ import {
   RunPanel,
   type PlanPreviewProps,
 } from "./WorkspacePage";
+import type { RunSummaryWire } from "./productApi";
 
 const plan = {
   planId: "plan-1",
@@ -69,7 +70,7 @@ describe("PlanPreview", () => {
 });
 
 describe("RunPanel", () => {
-  const run = {
+  const run: RunSummaryWire = {
     run: {
       runId: "plan-1",
       planId: "plan-1",
@@ -82,8 +83,22 @@ describe("RunPanel", () => {
       createdAt: "2026-09-11T00:00:00.000Z",
     },
     events: [
-      { kind: "message-accepted", at: "2026-09-11T00:00:00.000Z" },
-      { kind: "question", at: "2026-09-11T00:00:00.001Z" },
+      {
+        kind: "message-accepted",
+        id: "m1",
+        at: "2026-09-11T00:00:00.000Z",
+        sessionId: "s1",
+        operationId: "cmd-1",
+      },
+      {
+        kind: "question",
+        id: "q1",
+        at: "2026-09-11T00:00:00.001Z",
+        sessionId: "s1",
+        requestId: "req-1",
+        prompt: "Should I proceed?",
+        questions: [{ id: "q1", prompt: "Should I proceed?" }],
+      },
     ],
   };
 
@@ -123,13 +138,17 @@ describe("RunPanel", () => {
   });
 
   it("lists every question of a multi-question request", () => {
-    const multiRun = {
+    const multiRun: RunSummaryWire = {
       ...run,
       events: [
         ...run.events,
         {
           kind: "question",
+          id: "q2",
           at: "2026-09-11T00:00:00.002Z",
+          sessionId: "s1",
+          requestId: "req-2",
+          prompt: "Which options?",
           questions: [
             { id: "target", prompt: "which target?" },
             { id: "scope", prompt: "which scope?" },

@@ -15,7 +15,11 @@ import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
-import { computeDiffFingerprint, canonicalPath } from "@review-workspace-next/product-domain";
+import {
+  computeDiffFingerprint,
+  computePlanFingerprint,
+  canonicalPath,
+} from "@review-workspace-next/product-domain";
 import type { ProductStoreFailure } from "@review-workspace-next/product-store";
 import { ProductStore } from "@review-workspace-next/product-store";
 import { Harness } from "@review-workspace-next/harness";
@@ -72,6 +76,12 @@ export interface AttentionItem {
   readonly stepId?: string;
   readonly worktreePath?: string;
   readonly detail?: string;
+  /**
+   * Server-computed fingerprint of the awaiting-approval plan, so the operator
+   * can approve the exact plan they reviewed over the surface without the
+   * client re-deriving it.
+   */
+  readonly planFingerprint?: string;
 }
 
 export interface ProjectOverview {
@@ -273,7 +283,11 @@ const makeProjectReview = Effect.gen(function* () {
         }
       }
       if (planApproval === "awaiting-approval" || planApproval === "draft") {
-        attention.push({ kind: "awaiting-approval", planId });
+        attention.push({
+          kind: "awaiting-approval",
+          planId,
+          planFingerprint: computePlanFingerprint(plan.value),
+        });
       }
     }
 

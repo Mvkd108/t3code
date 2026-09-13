@@ -88,13 +88,32 @@ export const productApi = {
   reconcileRuns: () => get<ReadonlyArray<RunEntryWire>>("/api/product/runs/reconcile"),
   listPlanRuns: (planId: string) =>
     get<ReadonlyArray<RunHistoryEntryWire>>(`/api/product/plans/${planId}/runs`),
+  loadPlan: (planId: string) => get<PlanWire>(`/api/product/plans/${planId}`),
   verifyRun: (planId: string, stepId: string) =>
     post<VerificationEvidenceWire>(`/api/product/runs/${planId}/${stepId}/verify`, {}),
   latestEvidence: (planId: string, stepId: string) =>
     get<VerificationEvidenceWire>(`/api/product/runs/${planId}/${stepId}/evidence`),
+  reviewDetail: (planId: string, stepId: string) =>
+    get<ReviewDetailWire>(`/api/product/runs/${planId}/${stepId}/review`),
+  perFileDiff: (planId: string, stepId: string, path: string) =>
+    post<DiffResultWire>(`/api/product/runs/${planId}/${stepId}/diff`, { path }),
+  setFileReviewed: (planId: string, stepId: string, path: string, reviewed: boolean) =>
+    post<null>(`/api/product/runs/${planId}/${stepId}/files/reviewed`, { path, reviewed }),
   acceptanceGate: (planId: string, stepId: string) =>
     get<AcceptanceGateWire>(`/api/product/runs/${planId}/${stepId}/acceptance-gate`),
   saveAcceptance: (payload: unknown) => post<null>("/api/product/acceptance", payload),
+  createCorrection: (planId: string, stepId: string, payload: unknown) =>
+    post<PlanWire>(`/api/product/runs/${planId}/${stepId}/correction`, payload),
+  listCheckDefinitions: () =>
+    get<ReadonlyArray<CheckDefinitionWire>>("/api/product/check-definitions"),
+  listFrameworks: () => get<ReadonlyArray<FrameworkWire>>("/api/product/frameworks"),
+  getFramework: (frameworkId: string) =>
+    get<FrameworkWire>(`/api/product/frameworks/${frameworkId}`),
+  buildFrameworkPlan: (frameworkId: string, payload: unknown) =>
+    post<{ readonly plan: PlanWire; readonly planFingerprint: string }>(
+      `/api/product/frameworks/${frameworkId}/build`,
+      payload,
+    ),
   startPipeline: (planId: string) =>
     post<PipelineStatusWire>(`/api/product/plans/${planId}/start`, {}),
   getPipeline: (planId: string) => get<PipelineStatusWire>(`/api/product/plans/${planId}/pipeline`),
@@ -150,7 +169,93 @@ export interface ProjectOverviewWire {
     readonly stepId?: string | undefined;
     readonly worktreePath?: string | undefined;
     readonly detail?: string | undefined;
+    readonly planFingerprint?: string | undefined;
   }>;
+}
+
+export interface RiskNoteWire {
+  readonly risk: string;
+  readonly mitigation?: string | undefined;
+}
+
+export interface ResolvedExecutionTargetWire {
+  readonly providerInstanceId: string;
+  readonly providerDriver: string;
+  readonly providerModelId: string;
+  readonly displayModelName: string;
+  readonly agentProfile: string;
+  readonly projectId?: string | undefined;
+  readonly worktreePolicy:
+    | { readonly mode: "existing"; readonly worktreePath: string }
+    | { readonly mode: "create-isolated" };
+  readonly sessionPolicy: { readonly mode: string; readonly restartSafe?: boolean | undefined };
+}
+
+export interface PlanStepWire {
+  readonly id: string;
+  readonly objective: string;
+  readonly roles: ReadonlyArray<string>;
+  readonly target: ResolvedExecutionTargetWire;
+  readonly dependencies: ReadonlyArray<string>;
+  readonly parallelGroup?: string | undefined;
+  readonly requestedPermissions: ReadonlyArray<unknown>;
+  readonly risks: ReadonlyArray<RiskNoteWire>;
+}
+
+export interface PlanApprovalWire {
+  readonly state: "draft" | "awaiting-approval" | "approved" | "rejected" | "revised";
+  readonly approvedAt?: string | undefined;
+  readonly approvedBy?: string | undefined;
+  readonly rejectionReason?: string | undefined;
+  readonly revisionOf?: string | undefined;
+  readonly revisedAt?: string | undefined;
+}
+
+export interface PlanWire {
+  readonly planId: string;
+  readonly objective: string;
+  readonly createdAt: string;
+  readonly steps: ReadonlyArray<PlanStepWire>;
+  readonly approval: PlanApprovalWire;
+  readonly requestedPermissions: ReadonlyArray<unknown>;
+  readonly risks: ReadonlyArray<RiskNoteWire>;
+}
+
+export interface CheckDefinitionWire {
+  readonly checkId: string;
+  readonly command: ReadonlyArray<string>;
+  readonly directory: string;
+  readonly timeoutMs: number;
+  readonly environment: ReadonlyArray<string>;
+  readonly required: boolean;
+  readonly definitionHash: string;
+}
+
+export interface FrameworkRoleWire {
+  readonly selector: unknown;
+  readonly alias?: string | undefined;
+}
+
+export interface FrameworkWire {
+  readonly frameworkId: string;
+  readonly version: number;
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly roles: {
+    readonly planner: FrameworkRoleWire;
+    readonly prompter: FrameworkRoleWire;
+    readonly implementers: ReadonlyArray<FrameworkRoleWire>;
+    readonly reviewer: FrameworkRoleWire;
+  };
+  readonly stages: ReadonlyArray<{
+    readonly role: string;
+    readonly count?: number | undefined;
+    readonly dependencies?: ReadonlyArray<string> | undefined;
+    readonly parallelGroup?: string | undefined;
+  }>;
+  readonly worktreeStrategy: string;
+  readonly policy: unknown;
+  readonly createdAt: string;
 }
 
 export interface RunHistoryEntryWire {
@@ -225,6 +330,109 @@ export interface RunEntryWire {
   readonly state: string;
 }
 
+export type RunEventWire =
+  | {
+      readonly kind: "session-created";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly providerInstanceId: string;
+      readonly providerModelId: string;
+      readonly worktreePath: string;
+    }
+  | {
+      readonly kind: "message-accepted";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly operationId: string;
+    }
+  | {
+      readonly kind: "activity";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly summary: string;
+      readonly tone: string;
+    }
+  | {
+      readonly kind: "assistant-message";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly text: string;
+    }
+  | {
+      readonly kind: "tool-activity";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly summary: string;
+    }
+  | {
+      readonly kind: "question";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly requestId: string;
+      readonly questions: ReadonlyArray<{
+        readonly id: string;
+        readonly prompt: string;
+        readonly options?:
+          | ReadonlyArray<{ readonly value: string; readonly label?: string | undefined }>
+          | undefined;
+      }>;
+      readonly prompt: string;
+    }
+  | {
+      readonly kind: "permission-request";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly requestId: string;
+      readonly permission: string;
+      readonly justification?: string | undefined;
+      readonly options: ReadonlyArray<{
+        readonly decision: string;
+        readonly label?: string | undefined;
+      }>;
+    }
+  | {
+      readonly kind: "warning";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "failed";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly error: string;
+    }
+  | {
+      readonly kind: "cancelled";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly reason?: string | undefined;
+    }
+  | {
+      readonly kind: "completed";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+    }
+  | {
+      readonly kind: "recovery-decision";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly decision: "resume" | "fail" | "complete" | "cancel";
+      readonly reason: string;
+    };
+
 export interface RunSummaryWire {
   readonly run: {
     readonly runId: string;
@@ -240,7 +448,7 @@ export interface RunSummaryWire {
     readonly terminalAt?: string | undefined;
     readonly errorDetail?: string | undefined;
   };
-  readonly events: ReadonlyArray<{ readonly kind: string; readonly at: string }>;
+  readonly events: ReadonlyArray<RunEventWire>;
 }
 
 export interface VerificationEvidenceWire {
@@ -270,4 +478,23 @@ export interface VerificationEvidenceWire {
 export interface AcceptanceGateWire {
   readonly allowed: boolean;
   readonly reasons: ReadonlyArray<string>;
+}
+
+export interface ReviewDetailWire {
+  readonly evidence: VerificationEvidenceWire;
+  readonly reviewedFiles: ReadonlyArray<{
+    readonly filePath: string;
+    readonly patchHash: string;
+    readonly reviewedAt: string;
+    readonly current: boolean;
+  }>;
+  readonly mergeReadiness: {
+    readonly ready: boolean;
+    readonly reasons: ReadonlyArray<string>;
+  };
+}
+
+export interface DiffResultWire {
+  readonly path: string;
+  readonly diff: string;
 }
