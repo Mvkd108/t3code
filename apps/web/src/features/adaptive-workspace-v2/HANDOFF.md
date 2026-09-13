@@ -83,6 +83,35 @@ not touch `WorkspacePage.tsx` or any server/product file.
   critical demotion refused, override reset, submission-guard double-submit
   prevention, serializable decision record, and the six typed event shapes.
 
+## Trusted renderer and fixed safety frame (slice 3)
+
+- `AdaptiveWorkspaceSurface.tsx` — exported `AdaptiveWorkspaceSurface` plus the
+  `AdaptiveWorkspaceGallery` fixture/testing surface. The fixed frame always
+  renders project/worktree/run identity, authoritative status, a clear
+  verified-evidence vs agent-claim separation, the required next action, the
+  safety-critical typed-callback actions (approve/reject plan, cancel, recovery
+  decision, accept/reject, verify), and a screen-reader `role="status"`
+  `aria-live="polite"` region. Approval/cancellation/recovery/acceptance
+  controls are never recipe-controlled. `dangerouslySetInnerHTML` is never
+  used; facts strings are rendered as escaped text.
+- `components.tsx` — the sixteen registered adaptive-region components, all
+  drawing exclusively from facts: next action, recovery decision, plan and
+  routing, pipeline, pending questions, pending permissions, evidence
+  freshness, conflicts, required checks, advisory checks, review findings,
+  focused diff (one file at a time), large-change map (bounded area rollup),
+  agent activity (always advisory), correction status, acceptance history.
+
+## Tests (slice 3)
+
+- `surface.test.tsx` — 21 tests: identity/status/next-action/live-region in
+  the fixed frame, safety actions independent of the recipe, agent claims never
+  produce verified or accepted UI, stale evidence never appears current,
+  blocking findings prevent an acceptance-ready presentation, required vs
+  advisory checks stay distinct, one focused file at a time with bounded DOM for
+  a 500-file change, double-submit disabled controls, adaptive/standard mode
+  difference, override reset, and hostile fact strings are escaped (no HTML or
+  executable injection).
+
 ## Known limitations
 
 - Facts fixtures live only in `fixtures.ts`; the real mapping from the final
