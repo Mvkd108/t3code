@@ -53,6 +53,36 @@ not touch `WorkspacePage.tsx` or any server/product file.
   text, counts/statuses/actions, region/prominence bounds, duplicates, max
   count, unknown reason codes), shadow fallback, and standard mode.
 
+## Operator controls and shadow boundary (slice 2)
+
+- `operatorControls.ts` — pure, serializable preference/override logic:
+  adaptive vs standard mode, block pins, preferred-view pin, reset. Critical
+  blocks can never be hidden or demoted by an override. Also: the
+  `SubmissionGuard` (async operator actions cannot be double-submitted), the
+  serializable `DecisionRecord`, and the typed `AdaptiveWorkspaceEvent`
+  measurement contract (surface-shown, required-action-selected, mode-changed,
+  arrangement-overridden, recipe-fallback, review-completed) with a no-op sink.
+- `evaluateCandidate.ts` — model shadow-mode boundary: an untrusted candidate
+  recipe is evaluated against the same strict schema and invariants; invalid or
+  unsafe candidates fall back deterministically. The comparison keeps
+  deterministic recipe, candidate, validation outcome, and operator override
+  side by side. The renderer never calls a model and only adopts a candidate
+  when explicitly asked.
+- `fixtures.ts` — deterministic facts fixtures for every required product
+  state (empty, awaiting approval, running, question, permission,
+  pre-delivery failure, confirmed rejection, ambiguous delivery, recovery
+  decision, cancelled, completed-unverified, small/large change, failed
+  required/advisory check, stale evidence, conflict, blocking finding,
+  correction pending, verified, accepted, rejected) plus a 500-file builder.
+- `factsAdapter.ts` — the explicit, fail-closed adapter boundary (documented
+  mapping; throws until the integration agent maps the final wire types).
+
+## Tests (slice 2)
+
+- `operatorControls.test.ts` — 13 tests: mode switch, pins respected/refused,
+  critical demotion refused, override reset, submission-guard double-submit
+  prevention, serializable decision record, and the six typed event shapes.
+
 ## Known limitations
 
 - Facts fixtures live only in `fixtures.ts`; the real mapping from the final
