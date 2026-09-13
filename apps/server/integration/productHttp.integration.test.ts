@@ -501,6 +501,114 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
           { worktreePath: "C:/nope" },
         );
         assert.equal(archiveMissing.status, 404);
+
+        // Framework plan build: a draft plan resolved against the server
+        // catalogue with a fingerprint; a missing model is refused, never
+        // silently substituted.
+        const frameworkPayload = {
+          frameworkId: "fw-http",
+          version: 1,
+          name: "HTTP framework",
+          roles: {
+            planner: {
+              selector: {
+                kind: "exact",
+                providerInstanceId: "codex",
+                providerModelId: "gpt-5-codex",
+              },
+            },
+            prompter: {
+              selector: {
+                kind: "exact",
+                providerInstanceId: "codex",
+                providerModelId: "gpt-5-codex",
+              },
+            },
+            implementers: [
+              {
+                selector: {
+                  kind: "exact",
+                  providerInstanceId: "codex",
+                  providerModelId: "gpt-5-codex",
+                },
+              },
+            ],
+            reviewer: {
+              selector: {
+                kind: "exact",
+                providerInstanceId: "codex",
+                providerModelId: "gpt-5-codex",
+              },
+            },
+          },
+          stages: [
+            { role: "implementer", count: 1, dependencies: [], parallelGroup: "" },
+            { role: "reviewer", count: 1, dependencies: ["impl-0"], parallelGroup: "" },
+          ],
+          worktreeStrategy: "isolated-per-writer",
+          policy: {
+            requiredPermissions: [],
+            approvalGates: [],
+            trustedChecks: [],
+            retryLimit: 0,
+            timeoutMs: 60000,
+            questionRouting: { implementerToRoles: ["reviewer"], escalateToOperator: [] },
+            correctionRouting: "same-worktree",
+            fallback: { allowUnavailableFallbackToDefault: false },
+          },
+          createdAt: "2026-09-13T00:00:00.000Z",
+        };
+        const saveFramework = yield* jsonPost(
+          `${baseUrl}/api/product/frameworks`,
+          frameworkPayload,
+        );
+        assert.equal(saveFramework.status, 200);
+
+        const build = yield* jsonPost(`${baseUrl}/api/product/frameworks/fw-http/build`, {
+          objective: "add a feature",
+          planId: "plan-built-1",
+          projectId: "project-1",
+        });
+        assert.equal(build.status, 200);
+        const builtBody = (yield* build.json) as {
+          readonly plan: {
+            readonly approval: { readonly state: string };
+            readonly steps: ReadonlyArray<{
+              readonly target: { readonly providerModelId: string };
+            }>;
+          };
+          readonly planFingerprint: string;
+        };
+        // The built plan is approval-gated (draft) and uses the exact requested model.
+        assert.equal(builtBody.plan.approval.state, "draft");
+        assert.equal(builtBody.plan.steps[0]!.target.providerModelId, "gpt-5-codex");
+        assert.equal(builtBody.planFingerprint.length, 64);
+
+        // A missing model stops the build: no silent substitution.
+        const badFramework = {
+          ...frameworkPayload,
+          frameworkId: "fw-bad",
+          roles: {
+            ...frameworkPayload.roles,
+            implementers: [
+              {
+                selector: {
+                  kind: "exact",
+                  providerInstanceId: "codex",
+                  providerModelId: "does-not-exist",
+                },
+              },
+            ],
+          },
+        };
+        const saveBad = yield* jsonPost(`${baseUrl}/api/product/frameworks`, badFramework);
+        assert.equal(saveBad.status, 200);
+        const buildBad = yield* jsonPost(`${baseUrl}/api/product/frameworks/fw-bad/build`, {
+          objective: "add a feature",
+          planId: "plan-built-2",
+          projectId: "project-1",
+        });
+        assert.equal(buildBad.status, 400);
       }).pipe(Effect.provide(appLayer));
     }),
   ).pipe(Effect.provide(NodeServices.layer)),

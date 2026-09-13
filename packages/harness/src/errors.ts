@@ -16,4 +16,5 @@ export type HarnessError =
   | { readonly kind: "message-not-accepted"; readonly detail?: string | undefined }
   | { readonly kind: "delivery-ambiguous"; readonly sessionId: string }
   | { readonly kind: "provider-failed"; readonly detail: string }
-  | { readonly kind: "invalid-input"; readonly detail: string };
+  | { readonly kind: "invalid-input"; readonly detail: string }
+  | { readonly kind: "worktree-creation-failed"; readonly detail?: string | undefined };

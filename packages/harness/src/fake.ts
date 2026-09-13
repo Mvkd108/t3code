@@ -75,6 +75,8 @@ export interface FakeHarnessState {
   failMessageAcceptance: boolean;
   /** Injection: ambiguous delivery. */
   ambiguousDelivery: boolean;
+  /** Injection: reject isolated-worktree creation. */
+  failCreateWorktree: boolean;
   readonly calls: {
     createSession: Array<CreateSessionInput>;
     sendMessage: Array<SendMessageInput>;
@@ -96,6 +98,7 @@ export function makeFakeHarnessState(initial?: Partial<FakeHarnessState>): FakeH
     failSessionCreation: initial?.failSessionCreation ?? false,
     failMessageAcceptance: initial?.failMessageAcceptance ?? false,
     ambiguousDelivery: initial?.ambiguousDelivery ?? false,
+    failCreateWorktree: initial?.failCreateWorktree ?? false,
     calls: {
       createSession: [],
       sendMessage: [],
@@ -313,6 +316,9 @@ export function makeFakeHarness(state: FakeHarnessState): HarnessShape {
     },
     createWorktree: (input) => {
       state.calls.createWorktree.push(input);
+      if (state.failCreateWorktree) {
+        return fail({ kind: "worktree-creation-failed" });
+      }
       const branch = input.branch ?? `wt-${state.worktrees.length + 1}`;
       const worktreePath =
         input.path ?? `${input.projectPath}-worktree-${state.worktrees.length + 1}`;

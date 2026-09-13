@@ -483,6 +483,72 @@ it.effect("parallel writers use separate worktrees", () =>
   ),
 );
 
+it.effect("isolated-worktree steps get deterministic, distinct, ref-safe branches", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const first = approvedPlan({ planId: "plan-a", createIsolated: true });
+      yield* seed(store, first.plan, first.approvalRecord);
+      const second = approvedPlan({ planId: "plan-b", createIsolated: true });
+      yield* seed(store, second.plan, second.approvalRecord);
+      yield* run.startRun({
+        planId: "plan-a",
+        stepId: "impl-0",
+        commandId: "cmd-a",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      yield* run.startRun({
+        planId: "plan-b",
+        stepId: "impl-0",
+        commandId: "cmd-b",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      assert.equal(state.calls.createWorktree.length, 2);
+      const branchA = state.calls.createWorktree[0]!.branch;
+      const branchB = state.calls.createWorktree[1]!.branch;
+      assert.equal(branchA, "plan-a-impl-0");
+      assert.equal(branchB, "plan-b-impl-0");
+      // Distinct per step and safe as a git ref (no spaces, no ~^:?*[\\).
+      assert.equal(branchA !== branchB, true);
+      assert.equal(/[~^:?*[\\ ]/.test(`${branchA}${branchB}`), false);
+    }),
+  ),
+);
+
+it.effect("a worktree-creation failure holds no writer lease and never contacts the provider", () =>
+  withRun(
+    (state) =>
+      Effect.gen(function* () {
+        const store = yield* ProductStore;
+        const run = yield* ProductRun;
+        const { plan, approvalRecord } = approvedPlan({ createIsolated: true });
+        yield* seed(store, plan, approvalRecord);
+        const outcome = yield* Effect.exit(
+          run.startRun({
+            planId: plan.planId,
+            stepId: "impl-0",
+            commandId: "cmd-1",
+            projectId: PROJECT_ID,
+            now: NOW,
+          }),
+        );
+        assert.equal(failureKind(outcome), "harness-failed");
+        assert.equal(state.calls.createSession.length, 0);
+        assert.equal(state.calls.sendMessage.length, 0);
+        // No writer lease is ever held: worktree creation precedes lease
+        // acquisition, so a failure there cannot strand a lease.
+        const activeLeases = yield* store.loadActiveLeases();
+        assert.equal(activeLeases.length, 0);
+        // The dispatch intent was never recorded either.
+        assert.equal(Option.isNone(yield* store.getDispatch(plan.planId, "impl-0")), true);
+      }),
+    { failCreateWorktree: true },
+  ),
+);
+
 it.effect("a pre-delivery session failure is durable and releases the lease", () =>
   withRun(
     (_state) =>
