@@ -119,6 +119,16 @@ not touch `WorkspacePage.tsx` or any server/product file.
   (integration agent owns that step).
 - No route, no `WorkspacePage` wiring, no persistence of measurement events —
   by design for this task.
+- The surface is not visually verified inside the running product; that
+  verification belongs to the integration lane after the launch agent completes.
+
+## Design specification (slice 4)
+
+- `docs/design/adaptive-workspace-v2.md` — product purpose, trust boundary,
+  facts contract, recipe schema, mandatory invariants, component registry,
+  deterministic policies, operator controls, model shadow-mode boundary,
+  integration mapping, measurement plan, rollout plan, and the explicitly
+  deferred route/API/persistence integration.
 
 ## Exact integration steps (for the integration agent)
 
