@@ -30,6 +30,7 @@ import {
   type ConversationViewWire,
   type PipelineStatusWire,
   type ProjectInfoWire,
+  type ProjectOverviewWire,
   type ProviderWire,
   type RunEntryWire,
   type RunHistoryEntryWire,
@@ -37,7 +38,7 @@ import {
   type VerificationEvidenceWire,
 } from "./productApi";
 
-type Tab = "command" | "plan" | "run" | "verify";
+type Tab = "projects" | "command" | "plan" | "run" | "verify";
 
 interface PlanStepWire {
   readonly id: string;
@@ -128,6 +129,8 @@ export function WorkspacePage() {
   const [gate, setGate] = useState<AcceptanceGateWire | null>(null);
   const [pipeline, setPipeline] = useState<PipelineStatusWire | null>(null);
   const [runHistory, setRunHistory] = useState<ReadonlyArray<RunHistoryEntryWire>>([]);
+  const [projectOverview, setProjectOverview] = useState<ProjectOverviewWire | null>(null);
+  const [projectBusy, setProjectBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -368,6 +371,40 @@ export function WorkspacePage() {
     }
   };
 
+  const refreshProjectOverview = useCallback(async (id: string) => {
+    setProjectBusy(true);
+    try {
+      setProjectOverview(await productApi.projectOverview(id));
+    } catch {
+      // The project may not be registered yet; ignore transient misses.
+    } finally {
+      setProjectBusy(false);
+    }
+  }, []);
+
+  const setWorktreeArchived = async (worktreePath: string, archived: boolean) => {
+    if (!projectOverview) return;
+    setProjectBusy(true);
+    setError(null);
+    try {
+      if (archived) {
+        await productApi.archiveWorktree(projectOverview.projectId, worktreePath);
+      } else {
+        await productApi.restoreWorktree(projectOverview.projectId, worktreePath);
+      }
+      setNotice(archived ? "Worktree archived (files untouched)." : "Worktree restored.");
+      await refreshProjectOverview(projectOverview.projectId);
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (projectId && tab === "projects") void refreshProjectOverview(projectId);
+  }, [projectId, tab, refreshProjectOverview]);
+
   const draftPlan = useMemo<DraftPlanWire | undefined>(() => {
     if (!lastResult?.draftPlan) return undefined;
     return lastResult.draftPlan as unknown as DraftPlanWire;
@@ -473,6 +510,7 @@ export function WorkspacePage() {
         >
           {(
             [
+              ["projects", "Projects"],
               ["command", "Command"],
               ["plan", "Plan"],
               ["run", "Run"],
@@ -512,6 +550,21 @@ export function WorkspacePage() {
           >
             {notice}
           </div>
+        ) : null}
+
+        {tab === "projects" ? (
+          <section aria-label="Projects workspace">
+            <ProjectsPanel
+              projects={projects}
+              selectedProjectId={projectId}
+              overview={projectOverview}
+              busy={projectBusy}
+              onSelectProject={(id) => setProjectId(id)}
+              onArchive={(worktreePath, archived) =>
+                void setWorktreeArchived(worktreePath, archived)
+              }
+            />
+          </section>
         ) : null}
 
         {tab === "command" ? (
@@ -917,6 +970,180 @@ export interface PipelinePanelProps {
   readonly busy: boolean;
   readonly onResume: (planId: string) => void;
   readonly onCancel: (planId: string) => void;
+}
+
+export interface ProjectsPanelProps {
+  readonly projects: ReadonlyArray<ProjectInfoWire>;
+  readonly selectedProjectId: string;
+  readonly overview: ProjectOverviewWire | null;
+  readonly busy: boolean;
+  readonly onSelectProject: (projectId: string) => void;
+  readonly onArchive: (worktreePath: string, archived: boolean) => void;
+}
+
+const attentionKindLabel: Record<string, string> = {
+  "awaiting-approval": "Plan awaiting approval",
+  "blocked-on-question": "Waiting on a question",
+  "blocked-on-permission": "Waiting on permission",
+  "needs-recovery-decision": "Needs a recovery decision",
+  "stale-evidence": "Evidence is stale",
+  "acceptance-blocked": "Completed but not accepted",
+  failed: "Run failed",
+};
+
+export function ProjectsPanel({
+  projects,
+  selectedProjectId,
+  overview,
+  busy,
+  onSelectProject,
+  onArchive,
+}: ProjectsPanelProps) {
+  return (
+    <div className="grid gap-4 lg:grid-cols-[minmax(14rem,20rem)_1fr]" aria-live="polite">
+      <nav aria-label="Projects" className="rounded-lg border border-border bg-card p-3">
+        <h2 className="px-2 pb-2 text-sm font-semibold">Projects</h2>
+        {projects.length === 0 ? (
+          <p className="px-2 text-sm text-muted-foreground">
+            No projects registered yet. Create one in the host.
+          </p>
+        ) : (
+          <ul className="space-y-1">
+            {projects.map((project) => (
+              <li key={project.projectId}>
+                <button
+                  className={`w-full rounded-md px-2 py-1.5 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    project.projectId === selectedProjectId
+                      ? "bg-accent text-accent-foreground"
+                      : "text-foreground hover:bg-muted"
+                  }`}
+                  onClick={() => onSelectProject(project.projectId)}
+                  aria-current={project.projectId === selectedProjectId ? "page" : undefined}
+                >
+                  <span className="block truncate font-medium">{project.workspaceRoot}</span>
+                  <span className="block truncate font-mono text-xs text-muted-foreground">
+                    {project.projectId}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </nav>
+
+      <div className="space-y-4">
+        {busy && !overview ? (
+          <p className="text-sm text-muted-foreground">Loading project…</p>
+        ) : overview ? (
+          <>
+            <section aria-label="Attention" className="rounded-lg border border-border bg-card p-4">
+              <h3 className="text-sm font-medium">Needs attention</h3>
+              {overview.attention.length === 0 ? (
+                <p className="mt-2 text-sm text-muted-foreground">Nothing needs your attention.</p>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {overview.attention.map((item, index) => (
+                    <li
+                      key={index}
+                      className="flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-sm"
+                    >
+                      <Badge variant="warning">{attentionKindLabel[item.kind] ?? item.kind}</Badge>
+                      <span className="font-mono text-xs text-muted-foreground">{item.planId}</span>
+                      {item.stepId ? (
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {item.stepId}
+                        </span>
+                      ) : null}
+                      {item.detail ? (
+                        <span className="text-xs text-muted-foreground">{item.detail}</span>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section aria-label="Worktrees" className="rounded-lg border border-border bg-card p-4">
+              <h3 className="text-sm font-medium">Worktrees</h3>
+              {overview.worktrees.length === 0 ? (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  No worktrees in this repository.
+                </p>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {overview.worktrees.map((worktree) => (
+                    <li key={worktree.worktreePath} className="rounded-lg border border-border p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {worktree.worktreePath}
+                        </span>
+                        {worktree.branch ? (
+                          <Badge variant="outline">{worktree.branch}</Badge>
+                        ) : null}
+                        <Badge variant="outline">{worktree.head}</Badge>
+                        {worktree.dirty ? (
+                          <Badge variant="warning">{worktree.dirtyCount} changed</Badge>
+                        ) : (
+                          <Badge variant="outline">clean</Badge>
+                        )}
+                        {worktree.ahead > 0 || worktree.behind > 0 ? (
+                          <Badge variant="outline">
+                            ahead {worktree.ahead} / behind {worktree.behind}
+                          </Badge>
+                        ) : null}
+                        {worktree.archived ? <Badge variant="secondary">archived</Badge> : null}
+                        <div className="ml-auto">
+                          <Button
+                            size="sm"
+                            variant={worktree.archived ? "secondary" : "outline"}
+                            disabled={busy}
+                            onClick={() => onArchive(worktree.worktreePath, !worktree.archived)}
+                          >
+                            {worktree.archived ? "Restore" : "Archive"}
+                          </Button>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section aria-label="Runs" className="rounded-lg border border-border bg-card p-4">
+              <h3 className="text-sm font-medium">Runs</h3>
+              {overview.runs.length === 0 ? (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  No runs have touched this project yet.
+                </p>
+              ) : (
+                <ul className="mt-2 space-y-1">
+                  {overview.runs.map((run, index) => (
+                    <li key={index} className="flex flex-wrap items-center gap-2 text-sm">
+                      <Badge variant={stateTone(run.state)}>{stateText(run.state)}</Badge>
+                      <span className="font-mono text-xs text-muted-foreground">{run.planId}</span>
+                      <span className="font-mono text-xs text-muted-foreground">{run.stepId}</span>
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {run.providerInstanceId}/{run.providerModelId}
+                      </span>
+                      {run.evidenceStale === true ? (
+                        <Badge variant="warning">stale evidence</Badge>
+                      ) : null}
+                      {run.accepted === true ? <Badge variant="success">accepted</Badge> : null}
+                      {run.errorDetail ? (
+                        <span className="text-xs text-destructive">{run.errorDetail}</span>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </>
+        ) : (
+          <p className="text-sm text-muted-foreground">Select a project to see its worktrees.</p>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function PipelinePanel({ plan, pipeline, busy, onResume, onCancel }: PipelinePanelProps) {

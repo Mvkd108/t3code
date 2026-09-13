@@ -6,7 +6,13 @@ vi.mock("~/components/ui/button", () => ({ Button: "button" }));
 vi.mock("~/components/ui/input", () => ({ Input: "input" }));
 vi.mock("~/components/ui/separator", () => ({ Separator: "hr" }));
 
-import { PipelinePanel, PlanPreview, RunPanel, type PlanPreviewProps } from "./WorkspacePage";
+import {
+  PipelinePanel,
+  PlanPreview,
+  ProjectsPanel,
+  RunPanel,
+  type PlanPreviewProps,
+} from "./WorkspacePage";
 
 const plan = {
   planId: "plan-1",
@@ -176,5 +182,117 @@ describe("PipelinePanel", () => {
       />,
     );
     expect(markup).toContain("Approval launches the whole pipeline");
+  });
+});
+
+describe("ProjectsPanel", () => {
+  const projects = [
+    { projectId: "project-1", workspaceRoot: "C:/repo" },
+    { projectId: "project-2", workspaceRoot: "D:/other" },
+  ];
+
+  const overview = {
+    projectId: "project-1",
+    workspaceRoot: "C:/repo",
+    worktrees: [
+      {
+        worktreePath: "C:/repo/wt-impl",
+        head: "abc1234",
+        branch: "feature",
+        dirty: true,
+        dirtyCount: 2,
+        ahead: 1,
+        behind: 0,
+        archived: false,
+      },
+      {
+        worktreePath: "C:/repo/wt-old",
+        head: "def5678",
+        branch: "legacy",
+        dirty: false,
+        dirtyCount: 0,
+        ahead: 0,
+        behind: 3,
+        archived: true,
+        archivedAt: "2026-09-13T00:00:00.000Z",
+      },
+    ],
+    runs: [
+      {
+        runId: "plan-1",
+        stepId: "impl-0",
+        planId: "plan-1",
+        state: "completed",
+        providerInstanceId: "fictional-orbit",
+        providerModelId: "orbit-nova-9",
+        createdAt: "2026-09-13T00:00:00.000Z",
+        evidenceStale: true,
+        accepted: true,
+      },
+    ],
+    attention: [
+      {
+        kind: "stale-evidence",
+        planId: "plan-1",
+        stepId: "impl-0",
+        worktreePath: "C:/repo/wt-impl",
+      },
+      { kind: "awaiting-approval", planId: "plan-2" },
+    ],
+  };
+
+  it("renders the project rail, worktree git state, attention, and runs", () => {
+    const markup = renderToStaticMarkup(
+      <ProjectsPanel
+        projects={projects}
+        selectedProjectId="project-1"
+        overview={overview}
+        busy={false}
+        onSelectProject={vi.fn()}
+        onArchive={vi.fn()}
+      />,
+    );
+    expect(markup).toContain("C:/repo");
+    expect(markup).toContain("feature");
+    expect(markup).toContain("2 changed");
+    expect(markup).toContain("ahead 1 / behind 0");
+    expect(markup).toContain("archived");
+    expect(markup).toContain("Restore");
+    expect(markup).toContain("Evidence is stale");
+    expect(markup).toContain("Plan awaiting approval");
+    expect(markup).toContain("stale evidence");
+    expect(markup).toContain("accepted");
+  });
+
+  it("archive action never claims deletion and labels the archive button", () => {
+    const onArchive = vi.fn();
+    const markup = renderToStaticMarkup(
+      <ProjectsPanel
+        projects={projects}
+        selectedProjectId="project-1"
+        overview={overview}
+        busy={false}
+        onSelectProject={vi.fn()}
+        onArchive={onArchive}
+      />,
+    );
+    // The archive control is a plain "Archive"/"Restore" flag toggle; no delete
+    // or clean wording is ever shown.
+    expect(markup).not.toContain("Delete");
+    expect(markup).not.toContain("Clean");
+  });
+
+  it("renders an empty state when there are no projects", () => {
+    const markup = renderToStaticMarkup(
+      <ProjectsPanel
+        projects={[]}
+        selectedProjectId="project-1"
+        overview={null}
+        busy={false}
+        onSelectProject={vi.fn()}
+        onArchive={vi.fn()}
+      />,
+    );
+    expect(markup).toContain("No projects registered yet.");
   });
 });

@@ -60,6 +60,12 @@ export interface ProviderWire {
 export const productApi = {
   providers: (): Promise<ReadonlyArray<ProviderWire>> => get("/api/product/providers"),
   projects: (): Promise<ReadonlyArray<ProjectInfoWire>> => get("/api/product/projects"),
+  projectOverview: (projectId: string) =>
+    get<ProjectOverviewWire>(`/api/product/projects/${projectId}/overview`),
+  archiveWorktree: (projectId: string, worktreePath: string) =>
+    post<null>(`/api/product/projects/${projectId}/worktrees/archive`, { worktreePath }),
+  restoreWorktree: (projectId: string, worktreePath: string) =>
+    post<null>(`/api/product/projects/${projectId}/worktrees/restore`, { worktreePath }),
   startConversation: (payload: unknown) =>
     post<ConversationResultWire>("/api/product/conversations/start", payload),
   sendMessage: (payload: unknown) =>
@@ -108,6 +114,43 @@ export interface StepPipelineStatusWire {
 export interface ProjectInfoWire {
   readonly projectId: string;
   readonly workspaceRoot: string;
+}
+
+export interface ProjectOverviewWire {
+  readonly projectId: string;
+  readonly workspaceRoot: string;
+  readonly worktrees: ReadonlyArray<{
+    readonly worktreePath: string;
+    readonly head: string;
+    readonly branch: string;
+    readonly dirty: boolean;
+    readonly dirtyCount: number;
+    readonly ahead: number;
+    readonly behind: number;
+    readonly archived: boolean;
+    readonly archivedAt?: string | undefined;
+  }>;
+  readonly runs: ReadonlyArray<{
+    readonly runId: string;
+    readonly stepId: string;
+    readonly planId: string;
+    readonly state: string;
+    readonly providerInstanceId: string;
+    readonly providerModelId: string;
+    readonly createdAt: string;
+    readonly terminalAt?: string | undefined;
+    readonly errorDetail?: string | undefined;
+    readonly evidenceStale?: boolean | undefined;
+    readonly accepted?: boolean | undefined;
+    readonly decidedAt?: string | undefined;
+  }>;
+  readonly attention: ReadonlyArray<{
+    readonly kind: string;
+    readonly planId: string;
+    readonly stepId?: string | undefined;
+    readonly worktreePath?: string | undefined;
+    readonly detail?: string | undefined;
+  }>;
 }
 
 export interface RunHistoryEntryWire {
