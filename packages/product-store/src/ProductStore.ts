@@ -254,6 +254,26 @@ export interface ProductStoreShape {
   /** Bounded previous-run summaries for the coordinator context. */
   readonly listRunSummaries: () => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
 
+  /** Record that an operator archived a worktree (never deletes or cleans it). */
+  readonly saveArchivedWorktree: (
+    worktreePath: string,
+    projectId: string,
+    archivedAt: string,
+    archivedBy?: string,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly listArchivedWorktrees: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly worktreePath: string;
+      readonly projectId: string;
+      readonly archivedAt: string;
+      readonly archivedBy?: string;
+    }>,
+    ProductStoreFailure
+  >;
+  readonly removeArchivedWorktree: (
+    worktreePath: string,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+
   /** Write a framework version; a version that already exists is refused (immutable). */
   readonly putFramework: (
     framework: FrameworkDefinition,

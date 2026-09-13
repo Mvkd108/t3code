@@ -1326,6 +1326,49 @@ const makeProductStore = Effect.gen(function* () {
         ),
         Effect.mapError(toStoreError("ProductStore.listRunSummaries")),
       ),
+    saveArchivedWorktree: (worktreePath, projectId, archivedAt, archivedBy) =>
+      sql`
+        INSERT INTO review_archived_worktrees (worktree_path, project_id, archived_at, archived_by)
+        VALUES (${worktreePath}, ${projectId}, ${archivedAt}, ${archivedBy ?? null})
+        ON CONFLICT (worktree_path) DO UPDATE SET
+          project_id = excluded.project_id,
+          archived_at = excluded.archived_at,
+          archived_by = excluded.archived_by
+      `.pipe(Effect.mapError(toStoreError("ProductStore.saveArchivedWorktree"))),
+    listArchivedWorktrees: () => {
+      const rows = SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Schema.Struct({
+          worktreePath: Schema.String,
+          projectId: Schema.String,
+          archivedAt: Schema.String,
+          archivedBy: Schema.NullOr(Schema.String),
+        }),
+        execute: () =>
+          sql`
+            SELECT worktree_path AS "worktreePath", project_id AS "projectId", archived_at AS "archivedAt", archived_by AS "archivedBy"
+            FROM review_archived_worktrees
+            ORDER BY archived_at ASC
+          `,
+      });
+      return rows(undefined).pipe(
+        Effect.map((all) =>
+          all.map((row) => ({
+            worktreePath: row.worktreePath,
+            projectId: row.projectId,
+            archivedAt: row.archivedAt,
+            ...(row.archivedBy !== null && row.archivedBy !== undefined
+              ? { archivedBy: row.archivedBy }
+              : {}),
+          })),
+        ),
+        Effect.mapError(toStoreError("ProductStore.listArchivedWorktrees")),
+      );
+    },
+    removeArchivedWorktree: (worktreePath) =>
+      sql`
+        DELETE FROM review_archived_worktrees WHERE worktree_path = ${worktreePath}
+      `.pipe(Effect.mapError(toStoreError("ProductStore.removeArchivedWorktree"))),
   };
 
   return store;

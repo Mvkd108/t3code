@@ -91,6 +91,74 @@ export const conflictedPaths = (
 ): Effect.Effect<ReadonlyArray<string>, GitEvidenceError> =>
   git(cwd, ["diff", "--name-only", "--diff-filter=U"]).pipe(Effect.map(lines));
 
+/** Current branch name (empty string when detached). */
+export const currentBranch = (cwd: string): Effect.Effect<string, GitEvidenceError> =>
+  git(cwd, ["branch", "--show-current"]).pipe(
+    Effect.map((value) => value.trim()),
+    Effect.catch(() => Effect.succeed("")),
+  );
+
+/** Short HEAD revision (bounded to a fixed width). */
+export const headShort = (cwd: string): Effect.Effect<string, GitEvidenceError> =>
+  git(cwd, ["rev-parse", "--short", "HEAD"]).pipe(Effect.map((value) => value.trim().slice(0, 12)));
+
+/** Dirty-state summary: number of changed entries and whether any exist. */
+export const dirtySummary = (
+  cwd: string,
+): Effect.Effect<{ readonly dirty: boolean; readonly count: number }, GitEvidenceError> =>
+  git(cwd, ["status", "--porcelain"]).pipe(
+    Effect.map((output) => {
+      const entries = lines(output);
+      return { dirty: entries.length > 0, count: entries.length };
+    }),
+  );
+
+/** Ahead/behind counts versus the branch upstream (0/0 when no upstream). */
+export const aheadBehind = (
+  cwd: string,
+): Effect.Effect<{ readonly ahead: number; readonly behind: number }, GitEvidenceError> =>
+  git(cwd, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).pipe(
+    Effect.map((output) => {
+      const parts = output.trim().split(/\s+/u);
+      return {
+        ahead: Number.parseInt(parts[0] ?? "0", 10) || 0,
+        behind: Number.parseInt(parts[1] ?? "0", 10) || 0,
+      };
+    }),
+    Effect.catch(() => Effect.succeed({ ahead: 0, behind: 0 })),
+  );
+
+export interface WorktreeEntry {
+  readonly worktreePath: string;
+  readonly head: string;
+  readonly branch?: string | undefined;
+}
+
+/** All worktrees of the repository rooted at `projectRoot` (git worktree list). */
+export const worktreeList = (
+  projectRoot: string,
+): Effect.Effect<ReadonlyArray<WorktreeEntry>, GitEvidenceError> =>
+  git(projectRoot, ["worktree", "list", "--porcelain"]).pipe(
+    Effect.map((output) => {
+      const entries: Array<WorktreeEntry> = [];
+      let current: Partial<WorktreeEntry> | null = null;
+      for (const line of output.split("\n")) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("worktree ")) {
+          if (current?.worktreePath) entries.push(current as WorktreeEntry);
+          current = { worktreePath: trimmed.slice("worktree ".length) };
+        } else if (current && trimmed.startsWith("HEAD ")) {
+          current.head = trimmed.slice("HEAD ".length);
+        } else if (current && trimmed.startsWith("branch ")) {
+          const ref = trimmed.slice("branch ".length);
+          current.branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+        }
+      }
+      if (current?.worktreePath) entries.push(current as WorktreeEntry);
+      return entries;
+    }),
+  );
+
 function sha256Hex(value: string): string {
   return NodeCrypto.createHash("sha256").update(value).digest("hex");
 }

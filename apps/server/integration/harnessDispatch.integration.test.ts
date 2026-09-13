@@ -69,6 +69,7 @@ import { makeSqlitePersistenceLive } from "../src/persistence/Layers/Sqlite.ts";
 import { GitWorkflowService } from "../src/git/GitWorkflowService.ts";
 import { productHttpApiLayer } from "../src/product/http.ts";
 import { VerificationLive } from "../src/product/verification.ts";
+import { ProjectReviewLive } from "../src/product/projectReview.ts";
 
 const PROJECT_ID = ProjectId.make("project-harness-1");
 const NOW = "2026-09-11T00:00:00.000Z";
@@ -277,6 +278,12 @@ it.live(
               Layer.provide(
                 ProductStoreLive.pipe(Layer.provide(makeSqlitePersistenceLive(harness.dbPath))),
               ),
+            ),
+          ),
+          Layer.provide(
+            ProjectReviewLive.pipe(
+              Layer.provide(ProductStoreLive),
+              Layer.provide(T3HarnessLive.pipe(Layer.provide(t3Layer))),
             ),
           ),
           Layer.provide(

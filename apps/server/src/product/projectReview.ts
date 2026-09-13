@@ -1,0 +1,309 @@
+/**
+ * Server-owned project review service.
+ *
+ * Gives the `/workspace` interface a project-first review surface: for a
+ * registered project it lists the repository's worktrees with live Git state
+ * (current branch, short HEAD, dirty count, ahead/behind), the durable runs
+ * that wrote each worktree, evidence staleness versus the current Git state,
+ * acceptance outcomes, and attention items that need the operator. Archive is
+ * a read-and-restore flag only — the product never deletes, resets, cleans, or
+ * overwrites a worktree.
+ */
+
+import * as Effect from "effect/Effect";
+import * as Context from "effect/Context";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+
+import { computeDiffFingerprint, canonicalPath } from "@review-workspace-next/product-domain";
+import type { ProductStoreFailure } from "@review-workspace-next/product-store";
+import { ProductStore } from "@review-workspace-next/product-store";
+import { Harness } from "@review-workspace-next/harness";
+
+import {
+  aheadBehind,
+  changedFileIdentity,
+  currentBranch,
+  dirtySummary,
+  GitEvidenceError,
+  headShort,
+  trackedChangedFiles,
+  untrackedFiles,
+  worktreeList,
+} from "./gitEvidence.ts";
+
+export interface WorktreeState {
+  readonly worktreePath: string;
+  readonly head: string;
+  readonly branch: string;
+  readonly dirty: boolean;
+  readonly dirtyCount: number;
+  readonly ahead: number;
+  readonly behind: number;
+  readonly archived: boolean;
+  readonly archivedAt?: string;
+}
+
+export interface RunReviewEntry {
+  readonly runId: string;
+  readonly stepId: string;
+  readonly planId: string;
+  readonly state: string;
+  readonly providerInstanceId: string;
+  readonly providerModelId: string;
+  readonly createdAt: string;
+  readonly terminalAt?: string;
+  readonly errorDetail?: string;
+  readonly evidenceStale?: boolean;
+  readonly accepted?: boolean;
+  readonly decidedAt?: string;
+}
+
+export interface AttentionItem {
+  readonly kind:
+    | "awaiting-approval"
+    | "blocked-on-question"
+    | "blocked-on-permission"
+    | "needs-recovery-decision"
+    | "stale-evidence"
+    | "acceptance-blocked"
+    | "failed";
+  readonly planId: string;
+  readonly stepId?: string;
+  readonly worktreePath?: string;
+  readonly detail?: string;
+}
+
+export interface ProjectOverview {
+  readonly projectId: string;
+  readonly workspaceRoot: string;
+  readonly worktrees: ReadonlyArray<WorktreeState>;
+  readonly runs: ReadonlyArray<RunReviewEntry>;
+  readonly attention: ReadonlyArray<AttentionItem>;
+}
+
+export type ProjectReviewError =
+  | { readonly kind: "unknown-project"; readonly projectId: string }
+  | { readonly kind: "git-failed"; readonly detail: string }
+  | { readonly kind: "unknown-worktree"; readonly worktreePath: string };
+
+export interface ProjectReviewShape {
+  readonly overview: (
+    projectId: string,
+  ) => Effect.Effect<ProjectOverview, ProjectReviewError | ProductStoreFailure>;
+  readonly archiveWorktree: (
+    projectId: string,
+    worktreePath: string,
+    now: string,
+    archivedBy?: string,
+  ) => Effect.Effect<void, ProjectReviewError | ProductStoreFailure>;
+  readonly restoreWorktree: (
+    projectId: string,
+    worktreePath: string,
+  ) => Effect.Effect<void, ProjectReviewError | ProductStoreFailure>;
+}
+
+export class ProjectReview extends Context.Service<ProjectReview, ProjectReviewShape>()(
+  "t3/product/projectReview",
+) {}
+
+const gitError = (cause: GitEvidenceError): ProjectReviewError => ({
+  kind: "git-failed",
+  detail: cause.detail,
+});
+
+function optionFromNullable<A>(value: A | null | undefined): Option.Option<A> {
+  return value === null || value === undefined ? Option.none() : Option.some(value);
+}
+
+const makeProjectReview = Effect.gen(function* () {
+  const store = yield* ProductStore;
+  const harness = yield* Harness;
+
+  const requireProject = Effect.fn("projectReview.requireProject")(function* (projectId: string) {
+    const project = yield* harness.getProject(projectId).pipe(
+      Effect.mapError((error): ProjectReviewError => ({
+        kind: "git-failed",
+        detail: String(error),
+      })),
+    );
+    if (Option.isNone(project)) {
+      return yield* Effect.fail({
+        kind: "unknown-project",
+        projectId,
+      } satisfies ProjectReviewError);
+    }
+    return project.value;
+  });
+
+  const worktreeFingerprint = Effect.fn("projectReview.worktreeFingerprint")(function* (
+    worktreePath: string,
+  ) {
+    const baseRef = yield* headShort(worktreePath).pipe(Effect.mapError(gitError));
+    const tracked = yield* trackedChangedFiles(worktreePath).pipe(Effect.mapError(gitError));
+    const untracked = yield* untrackedFiles(worktreePath).pipe(Effect.mapError(gitError));
+    const identities = yield* Effect.forEach(
+      [
+        ...tracked.map((path) => ({ path, status: "M", untracked: false })),
+        ...untracked.map((path) => ({ path, status: "??", untracked: true })),
+      ],
+      (entry) =>
+        changedFileIdentity(worktreePath, entry.path, entry.status, entry.untracked).pipe(
+          Effect.mapError(gitError),
+        ),
+      { concurrency: "unbounded" },
+    );
+    return computeDiffFingerprint({ baseRef, currentRef: "working-tree", files: identities });
+  });
+
+  const overview: ProjectReviewShape["overview"] = Effect.fn("projectReview.overview")(function* (
+    projectId: string,
+  ) {
+    const project = yield* requireProject(projectId);
+    const worktreeEntries = yield* worktreeList(project.workspaceRoot).pipe(
+      Effect.mapError(gitError),
+    );
+    const archived = yield* store.listArchivedWorktrees();
+    const archivedByPath = new Map(
+      archived.map((entry) => [canonicalPath(entry.worktreePath), entry]),
+    );
+
+    const worktrees: Array<WorktreeState> = [];
+    for (const entry of worktreeEntries) {
+      const worktreePath = canonicalPath(entry.worktreePath);
+      const [branch, short, dirty, counts] = yield* Effect.all([
+        currentBranch(worktreePath).pipe(Effect.mapError(gitError)),
+        headShort(worktreePath).pipe(Effect.mapError(gitError)),
+        dirtySummary(worktreePath).pipe(Effect.mapError(gitError)),
+        aheadBehind(worktreePath).pipe(Effect.mapError(gitError)),
+      ]);
+      const archiveEntry = archivedByPath.get(worktreePath);
+      worktrees.push({
+        worktreePath,
+        head: entry.head ?? short,
+        branch: branch || entry.branch || "",
+        dirty: dirty.dirty,
+        dirtyCount: dirty.count,
+        ahead: counts.ahead,
+        behind: counts.behind,
+        archived: archiveEntry !== undefined,
+        ...(archiveEntry !== undefined ? { archivedAt: archiveEntry.archivedAt } : {}),
+      });
+    }
+
+    const worktreeSet = new Set(worktrees.map((entry) => canonicalPath(entry.worktreePath)));
+    const runs: Array<RunReviewEntry> = [];
+    const attention: Array<AttentionItem> = [];
+    const planIds = yield* store.listPlanIds();
+    for (const planId of planIds) {
+      const plan = yield* store.loadPlan(planId);
+      if (Option.isNone(plan)) continue;
+      const planApproval = plan.value.approval.state;
+      const runsByPlan = yield* store.listRunsByPlan(planId);
+      for (const run of runsByPlan) {
+        if (!worktreeSet.has(canonicalPath(run.worktreePath))) continue;
+        const evidence = yield* store.loadEvidenceByRun(run.runId);
+        let evidenceStale: boolean | undefined;
+        if (run.state === "completed" && evidence.length > 0) {
+          const current = yield* worktreeFingerprint(run.worktreePath).pipe(
+            Effect.catch(() => Effect.succeed("")),
+          );
+          evidenceStale = current.length > 0 && evidence.at(-1)!.diffFingerprint !== current;
+        }
+        const acceptance = yield* store.loadAcceptance(run.runId);
+        runs.push({
+          runId: run.runId,
+          stepId: run.stepId,
+          planId,
+          state: run.state,
+          providerInstanceId: run.providerInstanceId,
+          providerModelId: run.providerModelId,
+          createdAt: run.createdAt,
+          ...(run.terminalAt !== undefined ? { terminalAt: run.terminalAt } : {}),
+          ...(run.errorDetail !== undefined ? { errorDetail: run.errorDetail } : {}),
+          ...(evidenceStale !== undefined ? { evidenceStale } : {}),
+          ...(Option.isSome(acceptance)
+            ? { accepted: acceptance.value.accepted, decidedAt: acceptance.value.decidedAt }
+            : {}),
+        });
+        const worktreePath = run.worktreePath;
+        switch (run.state) {
+          case "blocked-on-question":
+          case "blocked-on-permission":
+          case "needs-recovery-decision":
+            attention.push({
+              kind: run.state,
+              planId,
+              stepId: run.stepId,
+              worktreePath,
+              detail: run.errorDetail,
+            });
+            break;
+          case "failed":
+            attention.push({
+              kind: "failed",
+              planId,
+              stepId: run.stepId,
+              worktreePath,
+              detail: run.errorDetail,
+            });
+            break;
+          case "completed":
+            if (evidenceStale === true) {
+              attention.push({
+                kind: "stale-evidence",
+                planId,
+                stepId: run.stepId,
+                worktreePath,
+                detail: "verification evidence is stale relative to the current Git state",
+              });
+            }
+            if (Option.isNone(acceptance)) {
+              attention.push({
+                kind: "acceptance-blocked",
+                planId,
+                stepId: run.stepId,
+                worktreePath,
+                detail: "the run is complete but has not been verified and accepted",
+              });
+            }
+            break;
+          default:
+            break;
+        }
+      }
+      if (planApproval === "awaiting-approval" || planApproval === "draft") {
+        attention.push({ kind: "awaiting-approval", planId });
+      }
+    }
+
+    return { projectId, workspaceRoot: project.workspaceRoot, worktrees, runs, attention };
+  });
+
+  const archiveWorktree: ProjectReviewShape["archiveWorktree"] = Effect.fn(
+    "projectReview.archiveWorktree",
+  )(function* (projectId, worktreePath, now, archivedBy) {
+    const project = yield* requireProject(projectId);
+    const worktreeEntries = yield* worktreeList(project.workspaceRoot).pipe(
+      Effect.mapError(gitError),
+    );
+    const canonical = canonicalPath(worktreePath);
+    if (!worktreeEntries.some((entry) => canonicalPath(entry.worktreePath) === canonical)) {
+      return yield* Effect.fail({
+        kind: "unknown-worktree",
+        worktreePath,
+      } satisfies ProjectReviewError);
+    }
+    yield* store.saveArchivedWorktree(canonical, projectId, now, archivedBy);
+  });
+
+  const restoreWorktree: ProjectReviewShape["restoreWorktree"] = Effect.fn(
+    "projectReview.restoreWorktree",
+  )(function* (_projectId, worktreePath) {
+    yield* store.removeArchivedWorktree(canonicalPath(worktreePath));
+  });
+
+  return { overview, archiveWorktree, restoreWorktree };
+});
+
+export const ProjectReviewLive = Layer.effect(ProjectReview, makeProjectReview);

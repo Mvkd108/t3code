@@ -24,6 +24,7 @@ import {
 } from "@review-workspace-next/product-store";
 import { Harness } from "@review-workspace-next/harness";
 import { Verification } from "./verification.ts";
+import { ProjectReview } from "./projectReview.ts";
 import {
   ProductHttpApi,
   ProductHttpConflictError,
@@ -157,6 +158,27 @@ const failCoordinator = (error: unknown): Effect.Effect<never, ProductHttpFailur
   );
 };
 
+const failProjectReview = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
+  if (typeof error === "object" && error !== null && "kind" in error) {
+    const kind = (error as { kind: unknown }).kind;
+    if (typeof kind === "string") {
+      switch (kind) {
+        case "unknown-project":
+          return Effect.fail(notFound("project"));
+        case "unknown-worktree":
+          return Effect.fail(validation("the worktree is not part of this project"));
+        case "git-failed":
+          return Effect.logError("project review git operation failed", { error }).pipe(
+            Effect.andThen(() => Effect.fail(internal("product.projectReview.git"))),
+          );
+      }
+    }
+  }
+  return Effect.logError("project review operation failed", { error }).pipe(
+    Effect.andThen(() => Effect.fail(internal("product.projectReview"))),
+  );
+};
+
 const failApproval = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
   if (typeof error === "object" && error !== null && "kind" in error) {
     const kind = (error as { kind: unknown }).kind;
@@ -195,6 +217,7 @@ export const productHttpApiLayer = HttpApiBuilder.group(
     const verification = yield* Verification;
     const coordinator = yield* Coordinator;
     const scheduler = yield* PipelineScheduler;
+    const projectReview = yield* ProjectReview;
 
     return handlers
       .handle(
@@ -215,6 +238,37 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           return yield* harness
             .listProjects()
             .pipe(Effect.catch((cause) => failInternal("product.projects", cause)));
+        }),
+      )
+      .handle(
+        "projectOverview",
+        Effect.fn("product.projectOverview")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          return yield* projectReview
+            .overview(args.params.projectId)
+            .pipe(Effect.catch((error) => failProjectReview(error)));
+        }),
+      )
+      .handle(
+        "archiveWorktree",
+        Effect.fn("product.archiveWorktree")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          yield* projectReview
+            .archiveWorktree(args.params.projectId, args.payload.worktreePath, now, "operator")
+            .pipe(Effect.catch((error) => failProjectReview(error)));
+        }),
+      )
+      .handle(
+        "restoreWorktree",
+        Effect.fn("product.restoreWorktree")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          yield* projectReview
+            .restoreWorktree(args.params.projectId, args.payload.worktreePath)
+            .pipe(Effect.catch((error) => failProjectReview(error)));
         }),
       )
       .handle(

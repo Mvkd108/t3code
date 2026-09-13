@@ -47,6 +47,7 @@ import { deriveServerPaths, ServerConfig } from "../src/config.ts";
 import { makeSqlitePersistenceLive } from "../src/persistence/Layers/Sqlite.ts";
 import { productHttpApiLayer } from "../src/product/http.ts";
 import { VerificationLive } from "../src/product/verification.ts";
+import { ProjectReviewLive } from "../src/product/projectReview.ts";
 
 const OPERATOR_SCOPES = new Set([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
 
@@ -116,6 +117,9 @@ it.live("runs the durable plan/approval/dispatch flow over the product HTTP surf
         Layer.provide(ProductStoreLive),
         Layer.provide(ProductRunLive.pipe(Layer.provide(ProductStoreLive))),
         Layer.provide(VerificationLive.pipe(Layer.provide(ProductStoreLive))),
+        Layer.provide(
+          ProjectReviewLive.pipe(Layer.provide(ProductStoreLive), Layer.provide(HarnessLayer)),
+        ),
         Layer.provide(
           CoordinatorLive.pipe(Layer.provide(ProductStoreLive), Layer.provide(HarnessLayer)),
         ),
@@ -307,6 +311,9 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
         Layer.provide(ProductRunLive.pipe(Layer.provide(ProductStoreLive))),
         Layer.provide(VerificationLive.pipe(Layer.provide(ProductStoreLive))),
         Layer.provide(
+          ProjectReviewLive.pipe(Layer.provide(ProductStoreLive), Layer.provide(HarnessLayer)),
+        ),
+        Layer.provide(
           CoordinatorLive.pipe(Layer.provide(ProductStoreLive), Layer.provide(HarnessLayer)),
         ),
         Layer.provide(
@@ -482,6 +489,18 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
           { decision: "cancel", reason: "too late" },
         );
         assert.equal(second.status, 409);
+
+        // The project-first review surface is wired and authenticated: an
+        // unknown project is a 404, and archive of an unknown project is a 404.
+        const overviewMissing = yield* HttpClient.get(
+          `${baseUrl}/api/product/projects/not-a-project/overview`,
+        );
+        assert.equal(overviewMissing.status, 404);
+        const archiveMissing = yield* jsonPost(
+          `${baseUrl}/api/product/projects/not-a-project/worktrees/archive`,
+          { worktreePath: "C:/nope" },
+        );
+        assert.equal(archiveMissing.status, 404);
       }).pipe(Effect.provide(appLayer));
     }),
   ).pipe(Effect.provide(NodeServices.layer)),

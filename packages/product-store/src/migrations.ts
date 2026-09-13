@@ -242,6 +242,21 @@ const addCoordinatorPendingRequestIds = Effect.gen(function* () {
 });
 
 export const runProductStoreMigrations = Effect.fn(function* () {
+  // Worktree archive flags: an operator-visible read-and-restore surface. The
+  // product never deletes, resets, cleans, or overwrites an archived worktree —
+  // this table only records that the operator moved it out of the active surface.
+  const createReviewArchivedWorktrees = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+    CREATE TABLE IF NOT EXISTS review_archived_worktrees (
+      worktree_path TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      archived_at TEXT NOT NULL,
+      archived_by TEXT
+    )
+  `;
+  });
+
   yield* Migrator.make({})({
     loader: Migrator.fromRecord({
       "1_CreateReviewStore": createReviewStoreTables,
@@ -252,6 +267,7 @@ export const runProductStoreMigrations = Effect.fn(function* () {
       "6_CreateReviewFrameworks": createReviewFrameworks,
       "7_AddCoordinatorSessionId": addCoordinatorSessionId,
       "8_AddCoordinatorPendingRequestIds": addCoordinatorPendingRequestIds,
+      "9_CreateReviewArchivedWorktrees": createReviewArchivedWorktrees,
     }),
     table: REVIEW_MIGRATION_TABLE,
   });

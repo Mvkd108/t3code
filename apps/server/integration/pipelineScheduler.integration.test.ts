@@ -48,6 +48,7 @@ import {
 } from "@review-workspace-next/harness";
 import { productHttpApiLayer } from "../src/product/http.ts";
 import { VerificationLive } from "../src/product/verification.ts";
+import { ProjectReviewLive } from "../src/product/projectReview.ts";
 
 const NOW = "2026-09-11T00:00:00.000Z";
 const PROJECT_ID = "project-1";
@@ -159,6 +160,9 @@ it.live("one approval launches the fan-out pipeline over the product HTTP surfac
         Layer.provide(ProductStoreLive),
         Layer.provide(ProductRunLive.pipe(Layer.provide(ProductStoreLive))),
         Layer.provide(VerificationLive.pipe(Layer.provide(ProductStoreLive))),
+        Layer.provide(
+          ProjectReviewLive.pipe(Layer.provide(ProductStoreLive), Layer.provide(HarnessLayer)),
+        ),
         Layer.provide(
           CoordinatorLive.pipe(Layer.provide(ProductStoreLive), Layer.provide(HarnessLayer)),
         ),

@@ -405,6 +405,53 @@ export const DecideRecoveryRequestWire = Schema.Struct({
   reason: Schema.String,
 });
 
+export const ArchiveWorktreeRequestWire = Schema.Struct({
+  worktreePath: Schema.String,
+});
+
+export const WorktreeStateWire = Schema.Struct({
+  worktreePath: Schema.String,
+  head: Schema.String,
+  branch: Schema.String,
+  dirty: Schema.Boolean,
+  dirtyCount: Schema.Number,
+  ahead: Schema.Number,
+  behind: Schema.Number,
+  archived: Schema.Boolean,
+  archivedAt: Schema.optional(Schema.String),
+});
+
+export const RunReviewEntryWire = Schema.Struct({
+  runId: Schema.String,
+  stepId: Schema.String,
+  planId: Schema.String,
+  state: Schema.String,
+  providerInstanceId: Schema.String,
+  providerModelId: Schema.String,
+  createdAt: Schema.String,
+  terminalAt: Schema.optional(Schema.String),
+  errorDetail: Schema.optional(Schema.String),
+  evidenceStale: Schema.optional(Schema.Boolean),
+  accepted: Schema.optional(Schema.Boolean),
+  decidedAt: Schema.optional(Schema.String),
+});
+
+export const AttentionItemWire = Schema.Struct({
+  kind: Schema.String,
+  planId: Schema.String,
+  stepId: Schema.optional(Schema.String),
+  worktreePath: Schema.optional(Schema.String),
+  detail: Schema.optional(Schema.String),
+});
+
+export const ProjectOverviewWire = Schema.Struct({
+  projectId: Schema.String,
+  workspaceRoot: Schema.String,
+  worktrees: Schema.Array(WorktreeStateWire),
+  runs: Schema.Array(RunReviewEntryWire),
+  attention: Schema.Array(AttentionItemWire),
+});
+
 export const CreateCorrectionRequestWire = Schema.Struct({
   /** Plan id for the new correction plan (draft, awaiting approval). */
   planId: Schema.String,
@@ -749,6 +796,29 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
   .add(
     HttpApiEndpoint.get("projects", "/api/product/projects", {
       success: Schema.Array(ProjectInfoWire),
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("projectOverview", "/api/product/projects/:projectId/overview", {
+      params: Schema.Struct({ projectId: Schema.String }),
+      success: ProjectOverviewWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("archiveWorktree", "/api/product/projects/:projectId/worktrees/archive", {
+      params: Schema.Struct({ projectId: Schema.String }),
+      payload: ArchiveWorktreeRequestWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("restoreWorktree", "/api/product/projects/:projectId/worktrees/restore", {
+      params: Schema.Struct({ projectId: Schema.String }),
+      payload: ArchiveWorktreeRequestWire,
+      success: Schema.Void,
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )
