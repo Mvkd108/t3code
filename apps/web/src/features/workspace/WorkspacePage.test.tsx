@@ -83,7 +83,7 @@ describe("RunPanel", () => {
 
   it("renders the run state and surfaces pending questions", () => {
     const markup = renderToStaticMarkup(
-      <RunPanel run={run} onAnswer={vi.fn()} onCancel={vi.fn()} />,
+      <RunPanel run={run} onAnswer={vi.fn()} onCancel={vi.fn()} onRecover={vi.fn()} />,
     );
     expect(markup).toContain("Waiting on you");
     expect(markup).toContain("fictional-orbit/orbit-nova-9");
@@ -92,9 +92,28 @@ describe("RunPanel", () => {
 
   it("renders an empty state when no run is selected", () => {
     const markup = renderToStaticMarkup(
-      <RunPanel run={null} onAnswer={vi.fn()} onCancel={vi.fn()} />,
+      <RunPanel run={null} onAnswer={vi.fn()} onCancel={vi.fn()} onRecover={vi.fn()} />,
     );
     expect(markup).toContain("No run selected yet.");
+  });
+
+  it("surfaces an ambiguous-delivery recovery decision with explicit actions", () => {
+    const recoveryRun = {
+      ...run,
+      run: {
+        ...run.run,
+        state: "needs-recovery-decision",
+        errorDetail: "delivery cannot be proven",
+      },
+    };
+    const markup = renderToStaticMarkup(
+      <RunPanel run={recoveryRun} onAnswer={vi.fn()} onCancel={vi.fn()} onRecover={vi.fn()} />,
+    );
+    expect(markup).toContain("Needs a decision");
+    expect(markup).toContain("delivery cannot be proven");
+    expect(markup).toContain("will not resend");
+    expect(markup).toContain("Confirm delivered, continue");
+    expect(markup).toContain("Mark failed");
   });
 
   it("lists every question of a multi-question request", () => {
@@ -113,7 +132,7 @@ describe("RunPanel", () => {
       ],
     };
     const markup = renderToStaticMarkup(
-      <RunPanel run={multiRun} onAnswer={vi.fn()} onCancel={vi.fn()} />,
+      <RunPanel run={multiRun} onAnswer={vi.fn()} onCancel={vi.fn()} onRecover={vi.fn()} />,
     );
     expect(markup).toContain("The agent asked several questions");
     expect(markup).toContain("which target?");

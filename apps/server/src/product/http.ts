@@ -109,6 +109,8 @@ const failRun = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
           return Effect.fail(validation(`run refused: ${kind}`));
         case "run-not-found":
           return Effect.fail(notFound("run"));
+        case "recovery-not-pending":
+          return Effect.fail(conflict("recovery-not-pending"));
         case "lease-held":
           return Effect.fail(conflict("lease-held"));
         case "already-dispatched":
@@ -613,6 +615,23 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           const now = yield* nowIso;
           yield* productRun
             .cancelRun({ runId: args.params.planId, stepId: args.params.stepId, now })
+            .pipe(Effect.catch((error) => failRun(error)));
+        }),
+      )
+      .handle(
+        "decideRecovery",
+        Effect.fn("product.decideRecovery")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          yield* productRun
+            .decideRecovery({
+              runId: args.params.planId,
+              stepId: args.params.stepId,
+              decision: args.payload.decision,
+              reason: args.payload.reason,
+              now,
+            })
             .pipe(Effect.catch((error) => failRun(error)));
         }),
       )

@@ -341,6 +341,17 @@ export const NormalizedEventWire = Schema.Union([
     ...NormalizedEventBase.fields,
     kind: Schema.Literal("completed"),
   }),
+  Schema.Struct({
+    ...NormalizedEventBase.fields,
+    kind: Schema.Literal("recovery-decision"),
+    decision: Schema.Union([
+      Schema.Literal("resume"),
+      Schema.Literal("fail"),
+      Schema.Literal("complete"),
+      Schema.Literal("cancel"),
+    ]),
+    reason: Schema.String,
+  }),
 ]);
 
 export const RunSummaryWire = Schema.Struct({
@@ -382,6 +393,16 @@ export const AnswerQuestionRequestWire = Schema.Struct({
 export const AnswerPermissionRequestWire = Schema.Struct({
   requestId: Schema.String,
   decision: Schema.String,
+});
+
+export const DecideRecoveryRequestWire = Schema.Struct({
+  decision: Schema.Union([
+    Schema.Literal("resume"),
+    Schema.Literal("fail"),
+    Schema.Literal("complete"),
+    Schema.Literal("cancel"),
+  ]),
+  reason: Schema.String,
 });
 
 export const CreateCorrectionRequestWire = Schema.Struct({
@@ -813,6 +834,14 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
   .add(
     HttpApiEndpoint.post("cancelRun", "/api/product/runs/:planId/:stepId/cancel", {
       params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("decideRecovery", "/api/product/runs/:planId/:stepId/recovery", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      payload: DecideRecoveryRequestWire,
       success: Schema.Void,
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),

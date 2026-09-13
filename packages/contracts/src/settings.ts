@@ -743,7 +743,8 @@ export const OpenCodeSettings = makeProviderSettingsSchema(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
         title: "Server password",
-        description: "Stored in plain text on disk.",
+        description:
+          "Optional; prefer the OPENCODE_SERVER_PASSWORD environment variable so the credential never lives on disk.",
         providerSettingsForm: {
           control: "password",
           placeholder: "Optional",

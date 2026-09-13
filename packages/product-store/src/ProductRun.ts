@@ -58,6 +58,18 @@ export interface CancelRunInput extends RunKey {
   readonly now: string;
 }
 
+export interface DecideRecoveryInput extends RunKey {
+  /**
+   * "resume" records the message as delivered and continues monitoring the
+   * same session (the operator confirms the provider has it). "fail",
+   * "complete", and "cancel" end the run in that terminal state and release
+   * the writer lease. Every decision is persisted as a recovery-decision event.
+   */
+  readonly decision: "resume" | "fail" | "complete" | "cancel";
+  readonly reason: string;
+  readonly now: string;
+}
+
 export interface RefreshRunInput extends RunKey {
   readonly now: string;
 }
@@ -104,7 +116,8 @@ export type ProductRunError =
       readonly commandId: string;
     }
   | { readonly kind: "harness-failed"; readonly operation: string; readonly detail: string }
-  | { readonly kind: "run-not-found"; readonly runId: string; readonly stepId: string };
+  | { readonly kind: "run-not-found"; readonly runId: string; readonly stepId: string }
+  | { readonly kind: "recovery-not-pending"; readonly runId: string; readonly stepId: string };
 
 export interface ProductRunShape {
   /** Start an approved step: validate, lease, record intent, create the harness session, send the exact approved message. */
@@ -127,6 +140,16 @@ export interface ProductRunShape {
   /** Cancel the running operation on the run's original session. */
   readonly cancelRun: (
     input: CancelRunInput,
+  ) => Effect.Effect<void, ProductRunError | ProductStoreFailure>;
+
+  /**
+   * Resolve an ambiguous-delivery run explicitly: the operator either confirms
+   * delivery (resume) or terminates the run (fail/complete/cancel). Persisted
+   * as a recovery-decision event; the lease is released on every terminal
+   * decision.
+   */
+  readonly decideRecovery: (
+    input: DecideRecoveryInput,
   ) => Effect.Effect<void, ProductRunError | ProductStoreFailure>;
 
   /** Pull current harness state into the durable run state (restart reconciliation). */

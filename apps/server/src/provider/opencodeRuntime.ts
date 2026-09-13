@@ -66,15 +66,34 @@ export function resolveOpenCodeServerPassword(
   },
   inheritedEnvironment: Readonly<Record<string, string | undefined>> = process.env,
 ): string | undefined {
-  if (input.serverPassword !== undefined) {
+  // The environment is the preferred credential source: an external server
+  // password is never required to live in the on-disk settings file. The
+  // settings field remains a legacy fallback for operators who already use it.
+  if (input.serverPassword !== undefined && input.serverPassword.length > 0) {
     return input.serverPassword;
   }
-  if (input.external) {
-    return undefined;
-  }
-  return input.environment === undefined
-    ? inheritedEnvironment.OPENCODE_SERVER_PASSWORD
-    : input.environment.OPENCODE_SERVER_PASSWORD;
+  const fromEnvironment =
+    input.environment === undefined
+      ? inheritedEnvironment.OPENCODE_SERVER_PASSWORD
+      : input.environment.OPENCODE_SERVER_PASSWORD;
+  return fromEnvironment !== undefined && fromEnvironment.length > 0 ? fromEnvironment : undefined;
+}
+
+/** Scrub credential-like values from any diagnostic text before it reaches logs. */
+export function redactSensitiveText(text: string): string {
+  let redacted = text;
+  // Bearer tokens first (JWT or long opaque tokens), so the bearer keyword is
+  // consumed before the generic authorization rule can match it.
+  redacted = redacted.replace(/(bearer\s+)[a-z0-9._\-]{12,}/giu, "$1[REDACTED]");
+  redacted = redacted.replace(
+    /(authorization\s*[:=]\s*)(basic\s+)?[a-z0-9+/=]{8,}/giu,
+    "$1[REDACTED]",
+  );
+  redacted = redacted.replace(
+    /((?:password|secret|token|api[_-]?key|server[_-]?password)\s*[:=]\s*["']?)[^\s"'&,;}]{4,}/giu,
+    "$1[REDACTED]",
+  );
+  return redacted;
 }
 
 const OPENCODE_SERVER_READY_PREFIX = "opencode server listening";
@@ -115,7 +134,9 @@ function encodeJsonStringForDiagnostics(input: unknown): string | undefined {
 
 export function openCodeRuntimeErrorDetail(cause: unknown): string {
   if (OpenCodeRuntimeError.is(cause)) return cause.detail;
-  if (cause instanceof Error && cause.message.trim().length > 0) return cause.message.trim();
+  if (cause instanceof Error && cause.message.trim().length > 0) {
+    return redactSensitiveText(cause.message.trim());
+  }
   if (cause && typeof cause === "object") {
     // SDK v2 throws { response, request, error? } shapes — extract what's useful
     const anyCause = cause as Record<string, unknown>;
@@ -123,10 +144,10 @@ export function openCodeRuntimeErrorDetail(cause: unknown): string {
     const body = anyCause.error ?? anyCause.data ?? anyCause.body;
     const encodedBody = encodeJsonStringForDiagnostics(body ?? cause);
     if (encodedBody) {
-      return `status=${status ?? "?"} body=${encodedBody}`;
+      return redactSensitiveText(`status=${status ?? "?"} body=${encodedBody}`);
     }
   }
-  return String(cause);
+  return redactSensitiveText(String(cause));
 }
 
 export const runOpenCodeSdk = <A>(

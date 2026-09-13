@@ -105,4 +105,12 @@ export type NormalizedEvent =
       readonly id: string;
       readonly at: string;
       readonly sessionId: string;
+    }
+  | {
+      readonly kind: "recovery-decision";
+      readonly id: string;
+      readonly at: string;
+      readonly sessionId: string;
+      readonly decision: "resume" | "fail" | "complete" | "cancel";
+      readonly reason: string;
     };

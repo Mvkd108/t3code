@@ -29,6 +29,7 @@ import {
   PipelineSchedulerLive,
   ProductDispatchLive,
   ProductRunLive,
+  ProductStore,
   ProductStoreLive,
 } from "@review-workspace-next/product-store";
 import { ProductHttpApi } from "@review-workspace-next/product-store/http";
@@ -251,6 +252,236 @@ it.live("runs the durable plan/approval/dispatch flow over the product HTTP surf
         };
         assert.equal(reconciled.inFlightDispatches.length, 1);
         assert.equal(reconciled.inFlightDispatches[0]!.commandId, "cmd-1");
+      }).pipe(Effect.provide(appLayer));
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("recovery decisions resolve an ambiguous run over the product HTTP surface", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+
+      const rootDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-product-http-recovery-",
+      });
+      const { stateDir, dbPath } = yield* deriveServerPaths(rootDir, undefined).pipe(
+        Effect.provideService(Path.Path, path),
+      );
+      yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+      const workspaceDir = path.join(rootDir, "workspace");
+      yield* fileSystem.makeDirectory(workspaceDir, { recursive: true });
+
+      const HarnessLayer = Layer.succeed(
+        Harness,
+        makeFakeHarness(
+          makeFakeHarnessState({
+            catalogue: [
+              {
+                instanceId: "codex",
+                driver: "codex",
+                displayName: "Codex",
+                enabled: true,
+                installed: true,
+                status: "ready",
+                capabilities: ["session-resume"],
+                models: [
+                  {
+                    slug: "gpt-5-codex",
+                    name: "GPT-5 Codex",
+                    aliases: ["terra"],
+                    available: true,
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+
+      const routesLayer = HttpApiBuilder.layer(ProductHttpApi).pipe(
+        Layer.provide(productHttpApiLayer),
+        Layer.provide(ProductDispatchLive),
+        Layer.provide(ProductStoreLive),
+        Layer.provide(ProductRunLive.pipe(Layer.provide(ProductStoreLive))),
+        Layer.provide(VerificationLive.pipe(Layer.provide(ProductStoreLive))),
+        Layer.provide(
+          CoordinatorLive.pipe(Layer.provide(ProductStoreLive), Layer.provide(HarnessLayer)),
+        ),
+        Layer.provide(
+          Layer.succeed(
+            CoordinatorContextSupplier,
+            CoordinatorContextSupplier.of({
+              supply: () =>
+                Effect.succeed({
+                  project: { id: "project-1", workspaceRoot: workspaceDir },
+                  gitStatus: "clean",
+                  checkDefinitions: [],
+                  planSummaries: [],
+                  runSummaries: [],
+                  catalogueSummary: "codex: gpt-5-codex",
+                  now: "2026-09-10T00:00:00.000Z",
+                }),
+            }),
+          ),
+        ),
+        Layer.provide(HarnessLayer),
+        Layer.provide(
+          PipelineSchedulerLive.pipe(
+            Layer.provide(ProductRunLive),
+            Layer.provide(ProductStoreLive),
+            Layer.provide(HarnessLayer),
+            Layer.provide(makeSqlitePersistenceLive(dbPath)),
+          ),
+        ),
+        Layer.provide(authenticatedAuthLayer),
+      );
+      const appLayer = HttpRouter.serve(routesLayer, {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(
+        Layer.provideMerge(makeSqlitePersistenceLive(dbPath)),
+        Layer.provideMerge(
+          NodeHttpServer.layer(NodeHttp.createServer, {
+            host: "127.0.0.1",
+            port: 0,
+          }),
+        ),
+        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(ServerConfig.layerTest(workspaceDir, rootDir)),
+        Layer.provideMerge(FetchHttpClient.layer),
+      );
+      const seedLayer = ProductStoreLive.pipe(
+        Layer.provideMerge(makeSqlitePersistenceLive(dbPath)),
+        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(ServerConfig.layerTest(workspaceDir, rootDir)),
+      );
+
+      const catalogue: Domain.ModelCatalogue = [
+        {
+          instanceId: "codex",
+          driver: "codex",
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          models: [
+            {
+              slug: "gpt-5-codex",
+              name: "GPT-5 Codex",
+              aliases: ["terra"],
+              available: true,
+            },
+          ],
+        },
+      ];
+      const planResult = Domain.planFromRequest(
+        { objective: "add a small feature", implementers: [{ model: "terra" }] },
+        catalogue,
+        "plan-recovery-1",
+        "2026-09-10T00:00:00.000Z",
+      );
+      assert.equal(planResult._tag, "Success");
+      if (planResult._tag !== "Success") throw new Error("expected a plan");
+      const plan = planResult.success;
+      const approvalRecord: Domain.PlanApproval = {
+        ...plan.approval,
+        planFingerprint: Domain.computePlanFingerprint(plan),
+      };
+
+      return yield* Effect.gen(function* () {
+        const baseUrl = yield* Effect.gen(function* () {
+          const server = yield* HttpServer.HttpServer;
+          const address = server.address;
+          if (typeof address === "string" || !("port" in address)) {
+            assert.fail(`Expected TCP address, got ${address}`);
+          }
+          return `http://127.0.0.1:${address.port}`;
+        });
+
+        yield* Effect.provide(
+          Effect.gen(function* () {
+            const store = yield* ProductStore;
+            yield* store.savePlan(plan);
+            yield* store.saveApproval(plan.planId, approvalRecord, "2026-09-10T00:00:00.000Z");
+            // Simulate a crash after session creation but before acceptance was
+            // recorded: the run sits in needs-recovery-decision with a held lease.
+            const acquired = yield* store.acquireWriter(
+              workspaceDir,
+              plan.planId,
+              "2026-09-10T00:00:00.000Z",
+            );
+            if (!acquired.ok) throw new Error("expected lease");
+            yield* store.recordDispatch({
+              runId: plan.planId,
+              stepId: "impl-0",
+              planId: plan.planId,
+              commandId: "cmd-recovery",
+              threadId: "",
+              worktreePath: workspaceDir,
+              providerInstanceId: "codex",
+              providerModelId: "gpt-5-codex",
+              dispatchedAt: "2026-09-10T00:00:00.000Z",
+              leaseId: acquired.lease.leaseId,
+              leaseHeartbeatToken: acquired.lease.heartbeatToken,
+              outcomeStatus: null,
+            });
+            yield* store.saveRunState({
+              runId: plan.planId,
+              planId: plan.planId,
+              stepId: "impl-0",
+              planFingerprint: approvalRecord.planFingerprint,
+              commandId: "cmd-recovery",
+              projectId: "project-1",
+              harnessSessionId: "session-1",
+              worktreePath: workspaceDir,
+              providerInstanceId: "codex",
+              providerModelId: "gpt-5-codex",
+              message: "implement: add a small feature",
+              state: "needs-recovery-decision",
+              createdAt: "2026-09-10T00:00:00.000Z",
+              updatedAt: "2026-09-10T00:00:00.000Z",
+            });
+          }),
+          seedLayer,
+        );
+
+        // The run reports its recovery state and the reason over the API.
+        const before = yield* HttpClient.get(`${baseUrl}/api/product/runs/plan-recovery-1/impl-0`);
+        assert.equal(before.status, 200);
+        const beforeBody = (yield* before.json) as {
+          readonly run: { readonly state: string; readonly errorDetail?: string };
+        };
+        assert.equal(beforeBody.run.state, "needs-recovery-decision");
+
+        // The operator decides: fail. The lease is released.
+        const decide = yield* jsonPost(
+          `${baseUrl}/api/product/runs/plan-recovery-1/impl-0/recovery`,
+          {
+            decision: "fail",
+            reason: "the work never landed",
+          },
+        );
+        assert.equal(decide.status, 200, `recovery decide status ${decide.status}`);
+
+        const after = yield* HttpClient.get(`${baseUrl}/api/product/runs/plan-recovery-1/impl-0`);
+        const afterBody = (yield* after.json) as {
+          readonly run: { readonly state: string; readonly errorDetail?: string };
+          readonly events: ReadonlyArray<{ readonly kind: string }>;
+        };
+        assert.equal(afterBody.run.state, "failed");
+        assert.equal(
+          afterBody.events.some((event) => event.kind === "recovery-decision"),
+          true,
+        );
+
+        // A second decision on a non-pending run is refused (conflict).
+        const second = yield* jsonPost(
+          `${baseUrl}/api/product/runs/plan-recovery-1/impl-0/recovery`,
+          { decision: "cancel", reason: "too late" },
+        );
+        assert.equal(second.status, 409);
       }).pipe(Effect.provide(appLayer));
     }),
   ).pipe(Effect.provide(NodeServices.layer)),

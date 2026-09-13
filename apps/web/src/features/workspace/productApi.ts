@@ -77,6 +77,8 @@ export const productApi = {
     post<null>(`/api/product/runs/${planId}/${stepId}/permission/answer`, payload),
   cancelRun: (planId: string, stepId: string) =>
     post<null>(`/api/product/runs/${planId}/${stepId}/cancel`, {}),
+  decideRecovery: (planId: string, stepId: string, payload: unknown) =>
+    post<null>(`/api/product/runs/${planId}/${stepId}/recovery`, payload),
   reconcileRuns: () => get<ReadonlyArray<RunEntryWire>>("/api/product/runs/reconcile"),
   listPlanRuns: (planId: string) =>
     get<ReadonlyArray<RunHistoryEntryWire>>(`/api/product/plans/${planId}/runs`),

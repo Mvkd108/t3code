@@ -309,6 +309,29 @@ export function WorkspacePage() {
     }
   };
 
+  const decideRecovery = async (
+    planId: string,
+    stepId: string,
+    decision: "resume" | "fail" | "complete" | "cancel",
+    reason: string,
+  ) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await productApi.decideRecovery(planId, stepId, { decision, reason });
+      setNotice(
+        decision === "resume"
+          ? "Delivery confirmed; the run continues."
+          : `Run ended (${decision}).`,
+      );
+      await refreshRuns();
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const verify = async (planId: string, stepId: string) => {
     setBusy(true);
     setError(null);
@@ -664,6 +687,9 @@ export function WorkspacePage() {
                 run={runDetail}
                 onAnswer={(kind, requestId, value) => void answer(kind, requestId, value)}
                 onCancel={(planId, stepId) => void cancelRun(planId, stepId)}
+                onRecover={(planId, stepId, decision, reason) =>
+                  void decideRecovery(planId, stepId, decision, reason)
+                }
               />
             </div>
             {runHistory.length > 0 ? (
@@ -877,6 +903,12 @@ export interface RunPanelProps {
   readonly run: RunSummaryWire | null;
   readonly onAnswer: (kind: "question" | "permission", requestId: string, answer: unknown) => void;
   readonly onCancel: (planId: string, stepId: string) => void;
+  readonly onRecover: (
+    planId: string,
+    stepId: string,
+    decision: "resume" | "fail" | "complete" | "cancel",
+    reason: string,
+  ) => void;
 }
 
 export interface PipelinePanelProps {
@@ -947,7 +979,7 @@ export function PipelinePanel({ plan, pipeline, busy, onResume, onCancel }: Pipe
   );
 }
 
-export function RunPanel({ run, onAnswer, onCancel }: RunPanelProps) {
+export function RunPanel({ run, onAnswer, onCancel, onRecover }: RunPanelProps) {
   const activeQuestions =
     run?.events.filter(
       (event) => event.kind === "question" || event.kind === "permission-request",
@@ -979,6 +1011,60 @@ export function RunPanel({ run, onAnswer, onCancel }: RunPanelProps) {
       </div>
       {run.run.errorDetail ? (
         <p className="mt-2 text-sm text-destructive-foreground">{run.run.errorDetail}</p>
+      ) : null}
+      {run.run.state === "needs-recovery-decision" ? (
+        <div
+          className="mt-3 rounded-lg border border-warning/40 bg-warning/5 p-3"
+          role="region"
+          aria-label="Recovery decision"
+        >
+          <p className="text-sm">
+            The product cannot prove whether the agent received the message. It will not resend
+            automatically. Decide how to continue.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              onClick={() =>
+                onRecover(run.run.planId, run.run.stepId, "resume", "operator confirmed delivery")
+              }
+            >
+              Confirm delivered, continue
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() =>
+                onRecover(
+                  run.run.planId,
+                  run.run.stepId,
+                  "complete",
+                  "operator confirmed completion",
+                )
+              }
+            >
+              Mark completed
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() =>
+                onRecover(run.run.planId, run.run.stepId, "fail", "operator confirmed failure")
+              }
+            >
+              Mark failed
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() =>
+                onRecover(run.run.planId, run.run.stepId, "cancel", "operator cancelled")
+              }
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
       ) : null}
       <Separator className="my-3" />
       <div className="space-y-1">

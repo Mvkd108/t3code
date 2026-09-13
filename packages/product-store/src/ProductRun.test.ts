@@ -483,7 +483,7 @@ it.effect("parallel writers use separate worktrees", () =>
   ),
 );
 
-it.effect("dispatch intent is durable before the harness receives the message", () =>
+it.effect("a pre-delivery session failure is durable and releases the lease", () =>
   withRun(
     (_state) =>
       Effect.gen(function* () {
@@ -500,12 +500,21 @@ it.effect("dispatch intent is durable before the harness receives the message", 
             now: NOW,
           }),
         );
+        // The dispatch intent is durable even though delivery failed...
         assert.equal(failureKind(outcome), "harness-failed");
         assert.equal(Option.isSome(yield* store.getDispatch("plan-1", "impl-0")), true);
-        assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), true);
+        // ...but the run is honestly terminal and the writer lease is released:
+        // it never lingers in dispatching and never needs manual database edits.
         const runState = yield* store.loadRunState("plan-1", "impl-0");
         assert.equal(Option.isSome(runState), true);
-        if (Option.isSome(runState)) assert.equal(runState.value.state, "dispatching");
+        if (Option.isSome(runState)) {
+          assert.equal(runState.value.state, "failed");
+          assert.equal(runState.value.terminalAt, NOW);
+          assert.equal(runState.value.errorDetail, "pre-delivery failure: session-creation-failed");
+        }
+        assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), false);
+        const dispatch = yield* store.getDispatch("plan-1", "impl-0");
+        if (Option.isSome(dispatch)) assert.equal(dispatch.value.outcomeStatus, "failed");
       }),
     { failSessionCreation: true },
   ),
@@ -624,9 +633,9 @@ it.effect("restart after message acceptance does not resend", () =>
   ),
 );
 
-it.effect("ambiguous delivery produces needs-recovery-decision", () =>
+it.effect("a confirmed message rejection becomes a terminal failed run", () =>
   withRun(
-    (state) =>
+    (_state) =>
       Effect.gen(function* () {
         const store = yield* ProductStore;
         const run = yield* ProductRun;
@@ -642,11 +651,328 @@ it.effect("ambiguous delivery produces needs-recovery-decision", () =>
           }),
         );
         assert.equal(failureKind(outcome), "harness-failed");
-        state.ambiguousDelivery = true;
-        const refreshed = yield* run.refreshRun({ runId: "plan-1", stepId: "impl-0", now: NOW });
-        assert.equal(refreshed.run.state, "needs-recovery-decision");
+        const runState = yield* store.loadRunState("plan-1", "impl-0");
+        if (Option.isSome(runState)) {
+          // The session was created before the harness rejected the message;
+          // the confirmed rejection is terminal, never a stuck dispatching run.
+          assert.equal(runState.value.state, "failed");
+          assert.equal(runState.value.harnessSessionId, "fake-session-1");
+        }
+        assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), false);
+        const events = yield* store.listRunEvents("plan-1");
+        assert.equal(
+          events.some((event) => event.kind === "failed"),
+          true,
+        );
       }),
     { failMessageAcceptance: true },
+  ),
+);
+
+it.effect("ambiguous delivery produces needs-recovery-decision and keeps the lease", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const { plan, approvalRecord } = approvedPlan();
+      yield* seed(store, plan, approvalRecord);
+      // Simulate a crash after the session was created but before the product
+      // recorded message acceptance: a durable dispatch, a held writer lease,
+      // and a run that has a harness session id and no accepted event.
+      const acquired = yield* store.acquireWriter(PINNED_WORKTREE, "plan-1", NOW);
+      if (!acquired.ok) throw new Error("expected lease");
+      yield* store.recordDispatch({
+        runId: "plan-1",
+        stepId: "impl-0",
+        planId: "plan-1",
+        commandId: "cmd-1",
+        threadId: "",
+        worktreePath: PINNED_WORKTREE,
+        providerInstanceId: "fictional-orbit",
+        providerModelId: "orbit-nova-9",
+        dispatchedAt: NOW,
+        leaseId: acquired.lease.leaseId,
+        leaseHeartbeatToken: acquired.lease.heartbeatToken,
+        outcomeStatus: null,
+      });
+      yield* store.saveRunState({
+        runId: "plan-1",
+        planId: "plan-1",
+        stepId: "impl-0",
+        planFingerprint: Domain.computePlanFingerprint(plan),
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        harnessSessionId: "fake-session-1",
+        worktreePath: PINNED_WORKTREE,
+        providerInstanceId: "fictional-orbit",
+        providerModelId: "orbit-nova-9",
+        message: "implement: add a small feature",
+        state: "accepted",
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      state.ambiguousDelivery = true;
+      const refreshed = yield* run.refreshRun({ runId: "plan-1", stepId: "impl-0", now: NOW });
+      assert.equal(refreshed.run.state, "needs-recovery-decision");
+      assert.equal(refreshed.run.errorDetail, "delivery cannot be proven");
+      // The provider may still be working: the lease stays held, never resent.
+      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), true);
+      assert.equal(state.calls.sendMessage.length, 0);
+    }),
+  ),
+);
+
+it.effect("recovery decision resume confirms delivery and continues the session", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const { plan, approvalRecord } = approvedPlan();
+      yield* seed(store, plan, approvalRecord);
+      const acquired = yield* store.acquireWriter(PINNED_WORKTREE, "plan-1", NOW);
+      if (!acquired.ok) throw new Error("expected lease");
+      yield* store.recordDispatch({
+        runId: "plan-1",
+        stepId: "impl-0",
+        planId: "plan-1",
+        commandId: "cmd-1",
+        threadId: "",
+        worktreePath: PINNED_WORKTREE,
+        providerInstanceId: "fictional-orbit",
+        providerModelId: "orbit-nova-9",
+        dispatchedAt: NOW,
+        leaseId: acquired.lease.leaseId,
+        leaseHeartbeatToken: acquired.lease.heartbeatToken,
+        outcomeStatus: null,
+      });
+      yield* store.saveRunState({
+        runId: "plan-1",
+        planId: "plan-1",
+        stepId: "impl-0",
+        planFingerprint: Domain.computePlanFingerprint(plan),
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        harnessSessionId: "fake-session-1",
+        worktreePath: PINNED_WORKTREE,
+        providerInstanceId: "fictional-orbit",
+        providerModelId: "orbit-nova-9",
+        message: "implement: add a small feature",
+        state: "needs-recovery-decision",
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      yield* run.decideRecovery({
+        runId: "plan-1",
+        stepId: "impl-0",
+        decision: "resume",
+        reason: "the operator saw the provider working on it",
+        now: NOW,
+      });
+      const after = yield* store.loadRunState("plan-1", "impl-0");
+      if (Option.isSome(after)) assert.equal(after.value.state, "running");
+      // The lease stays held because the provider operation is live.
+      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), true);
+      const events = yield* store.listRunEvents("plan-1");
+      assert.equal(
+        events.some((event) => event.kind === "recovery-decision"),
+        true,
+      );
+      assert.equal(
+        events.some((event) => event.kind === "message-accepted"),
+        true,
+      );
+    }),
+  ),
+);
+
+it.effect("recovery decision fail terminates the run and releases the lease", () =>
+  withRun((_state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const { plan, approvalRecord } = approvedPlan();
+      yield* seed(store, plan, approvalRecord);
+      const acquired = yield* store.acquireWriter(PINNED_WORKTREE, "plan-1", NOW);
+      if (!acquired.ok) throw new Error("expected lease");
+      yield* store.recordDispatch({
+        runId: "plan-1",
+        stepId: "impl-0",
+        planId: "plan-1",
+        commandId: "cmd-1",
+        threadId: "",
+        worktreePath: PINNED_WORKTREE,
+        providerInstanceId: "fictional-orbit",
+        providerModelId: "orbit-nova-9",
+        dispatchedAt: NOW,
+        leaseId: acquired.lease.leaseId,
+        leaseHeartbeatToken: acquired.lease.heartbeatToken,
+        outcomeStatus: null,
+      });
+      yield* store.saveRunState({
+        runId: "plan-1",
+        planId: "plan-1",
+        stepId: "impl-0",
+        planFingerprint: Domain.computePlanFingerprint(plan),
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        harnessSessionId: "fake-session-1",
+        worktreePath: PINNED_WORKTREE,
+        providerInstanceId: "fictional-orbit",
+        providerModelId: "orbit-nova-9",
+        message: "implement: add a small feature",
+        state: "needs-recovery-decision",
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      yield* run.decideRecovery({
+        runId: "plan-1",
+        stepId: "impl-0",
+        decision: "fail",
+        reason: "the work never landed",
+        now: NOW,
+      });
+      const after = yield* store.loadRunState("plan-1", "impl-0");
+      if (Option.isSome(after)) {
+        assert.equal(after.value.state, "failed");
+        assert.equal(after.value.terminalAt, NOW);
+        assert.ok(after.value.errorDetail?.includes("recovery decision: fail"));
+      }
+      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), false);
+    }),
+  ),
+);
+
+it.effect("recovery decision is refused when the run is not awaiting one", () =>
+  withRun((_state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const { plan, approvalRecord } = approvedPlan();
+      yield* seed(store, plan, approvalRecord);
+      const summary = yield* run.startRun({
+        planId: "plan-1",
+        stepId: "impl-0",
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      assert.equal(summary.run.state, "running");
+      const outcome = yield* Effect.exit(
+        run.decideRecovery({
+          runId: "plan-1",
+          stepId: "impl-0",
+          decision: "fail",
+          reason: "not needed",
+          now: NOW,
+        }),
+      );
+      assert.equal(failureKind(outcome), "recovery-not-pending");
+    }),
+  ),
+);
+
+it.effect("a disappeared provider session enters needs-recovery-decision", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const { plan, approvalRecord } = approvedPlan();
+      yield* seed(store, plan, approvalRecord);
+      const summary = yield* run.startRun({
+        planId: "plan-1",
+        stepId: "impl-0",
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      assert.equal(summary.run.state, "running");
+      // The provider session disappears (server restart lost it); the product
+      // recorded acceptance, so restart reconciliation inspects the session,
+      // finds it gone, and surfaces an explicit recovery decision.
+      state.sessions.delete(summary.run.harnessSessionId!);
+      const refreshed = yield* run.refreshRun({ runId: "plan-1", stepId: "impl-0", now: NOW });
+      assert.equal(refreshed.run.state, "needs-recovery-decision");
+      assert.equal(refreshed.run.errorDetail, "the harness session disappeared");
+    }),
+  ),
+);
+
+it.effect("a fresh-store restart resolves a stuck dispatch to the same terminal failure", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "product-run-recover-"));
+      const dbPath = NodePath.join(dir, "state.sqlite");
+      // A previous instance committed the dispatch intent and the writer lease
+      // but crashed before the provider was contacted — the run is stranded in
+      // dispatching with no harness session.
+      const state = makeState();
+      const layerSetup = ProductStoreLive.pipe(
+        Layer.provideMerge(Layer.succeed(Harness, makeFakeHarness(state))),
+        Layer.provideMerge(NodeSqliteClient.layer({ filename: dbPath })),
+      );
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          const { plan, approvalRecord } = approvedPlan();
+          yield* seed(store, plan, approvalRecord);
+          const acquired = yield* store.acquireWriter(PINNED_WORKTREE, "plan-1", NOW);
+          if (!acquired.ok) throw new Error("expected lease");
+          yield* store.recordDispatch({
+            runId: "plan-1",
+            stepId: "impl-0",
+            planId: "plan-1",
+            commandId: "cmd-1",
+            threadId: "",
+            worktreePath: PINNED_WORKTREE,
+            providerInstanceId: "fictional-orbit",
+            providerModelId: "orbit-nova-9",
+            dispatchedAt: NOW,
+            leaseId: acquired.lease.leaseId,
+            leaseHeartbeatToken: acquired.lease.heartbeatToken,
+            outcomeStatus: null,
+          });
+          yield* store.saveRunState({
+            runId: "plan-1",
+            planId: "plan-1",
+            stepId: "impl-0",
+            planFingerprint: Domain.computePlanFingerprint(plan),
+            commandId: "cmd-1",
+            projectId: PROJECT_ID,
+            worktreePath: PINNED_WORKTREE,
+            providerInstanceId: "fictional-orbit",
+            providerModelId: "orbit-nova-9",
+            message: "implement: add a small feature",
+            state: "dispatching",
+            createdAt: NOW,
+            updatedAt: NOW,
+          });
+        }),
+        layerSetup,
+      );
+      // A genuinely fresh product instance over the same database reconciles to
+      // the same durable decision an uninterrupted run would reach: the stranded
+      // dispatch becomes a terminal failure, the lease is released, and delivery
+      // is never attempted because the provider was never contacted. No manual
+      // database editing is required.
+      const stateB = makeState({ failSessionCreation: true });
+      const layerB = ProductRunLive.pipe(
+        Layer.provideMerge(ProductStoreLive),
+        Layer.provideMerge(Layer.succeed(Harness, makeFakeHarness(stateB))),
+        Layer.provideMerge(NodeSqliteClient.layer({ filename: dbPath })),
+      );
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const run = yield* ProductRun;
+          const store = yield* ProductStore;
+          const reconciled = yield* run.reconcile(NOW);
+          assert.equal(reconciled.length, 1);
+          assert.equal(reconciled[0]!.state, "failed");
+          assert.equal(stateB.calls.sendMessage.length, 0);
+          assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), false);
+        }),
+        layerB,
+      );
+    }).pipe(Effect.orDie),
   ),
 );
 

@@ -33,6 +33,7 @@ import type { HarnessSessionSnapshot } from "@review-workspace-next/harness";
 import {
   ProductStore,
   TERMINAL_RUN_STATES,
+  type DispatchRecord,
   type ProductRunRecord,
   type ProductRunState,
 } from "./ProductStore.ts";
@@ -138,6 +139,48 @@ function terminalEvent(
         id: `cancelled:${terminal.turnId}`,
         at: terminal.at,
         sessionId,
+      };
+  }
+}
+
+function describeError(error: unknown): string {
+  if (typeof error === "object" && error !== null && "detail" in error) {
+    const detail = (error as { readonly detail: unknown }).detail;
+    if (typeof detail === "string" && detail.length > 0) return detail;
+  }
+  if (typeof error === "object" && error !== null && "kind" in error) {
+    const kind = (error as { readonly kind: unknown }).kind;
+    if (typeof kind === "string") return kind;
+  }
+  return String(error);
+}
+
+/** Terminal event for a locally decided run outcome (no provider turn object). */
+function localTerminalEvent(
+  record: ProductRunRecord,
+  state: "completed" | "failed" | "cancelled",
+  at: string,
+  detail: string | undefined,
+): NormalizedEvent {
+  const sessionId = record.harnessSessionId ?? record.runId;
+  switch (state) {
+    case "completed":
+      return { kind: "completed", id: `completed:${record.commandId}:local`, at, sessionId };
+    case "failed":
+      return {
+        kind: "failed",
+        id: `failed:${record.commandId}:local`,
+        at,
+        sessionId,
+        error: detail ?? "run failed",
+      };
+    case "cancelled":
+      return {
+        kind: "cancelled",
+        id: `cancelled:${record.commandId}:local`,
+        at,
+        sessionId,
+        ...(detail !== undefined ? { reason: detail } : {}),
       };
   }
 }
@@ -346,14 +389,9 @@ const makeProductRun = Effect.gen(function* () {
       })
       .pipe(Effect.mapError((error) => harnessError("send-message", error)));
     if (!sent.accepted) {
-      yield* store.saveRunState(
-        withState(record, {
-          harnessSessionId: session.sessionId,
-          state: "needs-recovery-decision",
-          updatedAt: now,
-          errorDetail: "harness did not accept the message",
-        }),
-      );
+      // The harness explicitly refused the message: delivery is provably
+      // absent. This is a confirmed pre-delivery rejection, not an ambiguous
+      // outcome — the caller records the terminal failure and releases the lease.
       return yield* Effect.fail({
         kind: "harness-failed",
         operation: "send-message",
@@ -365,6 +403,67 @@ const makeProductRun = Effect.gen(function* () {
       withState(record, { harnessSessionId: session.sessionId, state: "running", updatedAt: now }),
     );
     return session.sessionId;
+  });
+
+  const terminalizeRun = Effect.fn("product.terminalizeRun")(function* (
+    record: ProductRunRecord,
+    state: "completed" | "failed" | "cancelled",
+    now: string,
+    detail: string | undefined,
+  ) {
+    const dispatch = yield* store
+      .getDispatch(record.runId, record.stepId)
+      .pipe(Effect.catch(() => Effect.succeed(Option.none<DispatchRecord>())));
+    if (Option.isSome(dispatch)) {
+      yield* store
+        .release(dispatch.value.leaseId, dispatch.value.leaseHeartbeatToken, now)
+        .pipe(Effect.catch(() => Effect.void));
+      yield* store
+        .markDispatchOutcome(record.runId, record.stepId, state, now, detail)
+        .pipe(Effect.catch(() => Effect.void));
+    }
+    yield* store.saveRunEvent(record.runId, localTerminalEvent(record, state, now, detail));
+    yield* store.saveRunState(
+      withState(record, {
+        state,
+        terminalAt: now,
+        updatedAt: now,
+        ...(detail !== undefined ? { errorDetail: detail } : {}),
+      }),
+    );
+  });
+
+  const failRunAndRelease = Effect.fn("product.failRunAndRelease")(function* (
+    record: ProductRunRecord,
+    now: string,
+    detail: string,
+  ) {
+    yield* terminalizeRun(record, "failed", now, detail);
+  });
+
+  // Create the harness session and send the exact approved message, converting
+  // any pre-delivery failure (session creation, confirmed rejection, or a
+  // harness send error) into a durable terminal failure that releases the
+  // lease. Ambiguous delivery is never decided here — only delivery that is
+  // provably absent becomes a terminal failure.
+  const deliverOrFail = Effect.fn("product.deliverOrFail")(function* (
+    record: ProductRunRecord,
+    projectId: string | undefined,
+    now: string,
+  ) {
+    const outcome = yield* Effect.result(createAndSend(record, projectId, now));
+    if (Result.isSuccess(outcome)) {
+      return outcome.success;
+    }
+    // createAndSend may have already recorded a session id (window 2); keep it
+    // on the terminal record for auditability.
+    const current = yield* store
+      .loadRunState(record.runId, record.stepId)
+      .pipe(Effect.catch(() => Effect.succeed(Option.none<ProductRunRecord>())));
+    const latest = Option.isSome(current) ? current.value : record;
+    const detail = `pre-delivery failure: ${describeError(outcome.failure)}`;
+    yield* failRunAndRelease(latest, now, detail);
+    return yield* Effect.fail(outcome.failure);
   });
 
   const persistSnapshotEvents = Effect.fn("product.persistSnapshotEvents")(function* (
@@ -489,7 +588,7 @@ const makeProductRun = Effect.gen(function* () {
       const loaded = yield* loadApprovedStep(input.planId, input.stepId);
       yield* assertDependencies(input.planId, input.stepId, loaded.step.dependencies);
       const { record } = yield* recordIntentAndLease(input);
-      yield* createAndSend(record, input.projectId, input.now);
+      yield* deliverOrFail(record, input.projectId, input.now);
       const events = yield* store.listRunEvents(record.runId);
       const final = yield* store.loadRunState(record.runId, record.stepId);
       if (Option.isNone(final)) {
@@ -545,6 +644,67 @@ const makeProductRun = Effect.gen(function* () {
       // state and releases the lease once the turn is provably interrupted.
     });
 
+  const decideRecovery: ProductRunShape["decideRecovery"] = (input) =>
+    Effect.gen(function* () {
+      const stored = yield* store.loadRunState(input.runId, input.stepId);
+      if (Option.isNone(stored)) {
+        return yield* Effect.fail({
+          kind: "run-not-found",
+          runId: input.runId,
+          stepId: input.stepId,
+        } as const);
+      }
+      const record = stored.value;
+      if (record.state !== "needs-recovery-decision") {
+        return yield* Effect.fail({
+          kind: "recovery-not-pending",
+          runId: input.runId,
+          stepId: input.stepId,
+        } as const);
+      }
+      const sessionId = record.harnessSessionId ?? record.runId;
+      yield* store.saveRunEvent(record.runId, {
+        kind: "recovery-decision",
+        id: `recovery:${record.runId}:${record.stepId}:${input.decision}`,
+        at: input.now,
+        sessionId,
+        decision: input.decision,
+        reason: input.reason,
+      });
+      switch (input.decision) {
+        case "resume": {
+          // The operator confirms the message was delivered. Record acceptance
+          // so refreshRun no longer treats the delivery as ambiguous, and keep
+          // the writer lease because the provider operation is live.
+          yield* store.saveRunEvent(
+            record.runId,
+            messageAcceptedEvent(record, sessionId, input.now),
+          );
+          yield* store.saveRunState(withState(record, { state: "running", updatedAt: input.now }));
+          return;
+        }
+        case "fail":
+          yield* failRunAndRelease(record, input.now, `recovery decision: fail (${input.reason})`);
+          return;
+        case "complete":
+          yield* terminalizeRun(
+            record,
+            "completed",
+            input.now,
+            `recovery decision: complete (${input.reason})`,
+          );
+          return;
+        case "cancel":
+          yield* terminalizeRun(
+            record,
+            "cancelled",
+            input.now,
+            `recovery decision: cancel (${input.reason})`,
+          );
+          return;
+      }
+    });
+
   const refreshRun: ProductRunShape["refreshRun"] = (input) =>
     Effect.gen(function* () {
       const stored = yield* store.loadRunState(input.runId, input.stepId);
@@ -563,8 +723,10 @@ const makeProductRun = Effect.gen(function* () {
 
       if (!record.harnessSessionId) {
         // Restart window 1/2: intent committed, T3 never contacted. Delivery is
-        // proven absent by construction, so one send is allowed.
-        yield* createAndSend(record, record.projectId, input.now);
+        // proven absent by construction, so one send is allowed. A pre-delivery
+        // failure becomes a durable terminal failure that releases the lease —
+        // it never lingers as an in-flight dispatch.
+        yield* Effect.result(deliverOrFail(record, record.projectId, input.now));
         const after = yield* store.loadRunState(record.runId, record.stepId);
         if (Option.isSome(after)) record = after.value;
         const events = yield* store.listRunEvents(record.runId);
@@ -599,14 +761,27 @@ const makeProductRun = Effect.gen(function* () {
             messageAcceptedEvent(record, record.harnessSessionId!, input.now),
           );
         } else {
-          // Proven absent: exactly one resend is allowed.
-          yield* harness
-            .sendMessage({
-              sessionId: record.harnessSessionId!,
-              message: record.message,
-              operationId: record.commandId,
-            })
-            .pipe(Effect.mapError((error) => harnessError("send-message", error)));
+          // Proven absent: exactly one resend is allowed. A refusal or harness
+          // send error here is a confirmed pre-delivery rejection — record the
+          // terminal failure and release the lease instead of retrying forever.
+          const resend = yield* Effect.result(
+            harness
+              .sendMessage({
+                sessionId: record.harnessSessionId!,
+                message: record.message,
+                operationId: record.commandId,
+              })
+              .pipe(Effect.mapError((error) => harnessError("send-message", error))),
+          );
+          if (Result.isFailure(resend)) {
+            const detail = `confirmed rejection on resend: ${describeError(resend.failure)}`;
+            yield* failRunAndRelease(record, input.now, detail);
+            const after = yield* store.loadRunState(record.runId, record.stepId);
+            return runSummary(
+              Option.isSome(after) ? after.value : record,
+              yield* store.listRunEvents(record.runId),
+            );
+          }
           yield* store.saveRunEvent(
             record.runId,
             messageAcceptedEvent(record, record.harnessSessionId!, input.now),
@@ -643,13 +818,31 @@ const makeProductRun = Effect.gen(function* () {
             state: outcome.success.run.state,
           });
         } else {
-          entries.push({ runId: run.runId, stepId: run.stepId, state: run.state });
+          // refreshRun recorded a durable terminal state for the failure; report
+          // the current persisted state rather than the stale in-flight one.
+          const current = yield* store
+            .loadRunState(run.runId, run.stepId)
+            .pipe(Effect.catch(() => Effect.succeed(Option.none<ProductRunRecord>())));
+          entries.push({
+            runId: run.runId,
+            stepId: run.stepId,
+            state: Option.isSome(current) ? current.value.state : run.state,
+          });
         }
       }
       return entries;
     });
 
-  return { startRun, getRun, answerQuestion, answerPermission, cancelRun, refreshRun, reconcile };
+  return {
+    startRun,
+    getRun,
+    answerQuestion,
+    answerPermission,
+    cancelRun,
+    decideRecovery,
+    refreshRun,
+    reconcile,
+  };
 });
 
 function requireSession(
