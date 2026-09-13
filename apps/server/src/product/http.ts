@@ -856,6 +856,44 @@ export const productHttpApiLayer = HttpApiBuilder.group(
         }),
       )
       .handle(
+        "buildFrameworkPlan",
+        Effect.fn("product.buildFrameworkPlan")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          const frameworks = yield* store
+            .listFrameworks()
+            .pipe(Effect.catch((cause) => failInternal("product.buildFrameworkPlan.load", cause)));
+          const framework = frameworks.find(
+            (entry) => entry.frameworkId === args.params.frameworkId,
+          );
+          if (!framework) {
+            return yield* notFound("framework");
+          }
+          const catalogue = yield* harness.discoverProviders.pipe(
+            Effect.catch((cause) => failInternal("product.buildFrameworkPlan.catalogue", cause)),
+          );
+          const built = Domain.buildFrameworkPlan({
+            framework,
+            catalogue,
+            objective: args.payload.objective,
+            planId: args.payload.planId,
+            ...(args.payload.projectId !== undefined ? { projectId: args.payload.projectId } : {}),
+            createdAt: now,
+          });
+          if (!built.ok) {
+            return yield* validation(`framework plan build refused: ${built.error.kind}`);
+          }
+          yield* store
+            .savePlan(built.plan)
+            .pipe(Effect.catch((cause) => failInternal("product.buildFrameworkPlan.save", cause)));
+          return {
+            plan: built.plan,
+            planFingerprint: Domain.computePlanFingerprint(built.plan),
+          };
+        }),
+      )
+      .handle(
         "startPipeline",
         Effect.fn("product.startPipeline")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);

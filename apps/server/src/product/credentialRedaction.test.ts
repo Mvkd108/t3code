@@ -71,7 +71,7 @@ const framework: FrameworkDefinition = {
     trustedChecks: [],
     retryLimit: 2,
     timeoutMs: 300_000,
-    questionRouting: "reviewer",
+    questionRouting: { implementerToRoles: ["reviewer"], escalateToOperator: [] },
     correctionRouting: "same-worktree",
     fallback: { allowUnavailableFallbackToDefault: false },
   },

@@ -438,7 +438,7 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
               runId: plan.planId,
               planId: plan.planId,
               stepId: "impl-0",
-              planFingerprint: approvalRecord.planFingerprint,
+              planFingerprint: approvalRecord.planFingerprint!,
               commandId: "cmd-recovery",
               projectId: "project-1",
               harnessSessionId: "session-1",

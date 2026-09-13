@@ -495,6 +495,12 @@ export const FrameworkDefinitionWire = Schema.Struct({
   createdAt: Schema.String,
 });
 
+export const BuildFrameworkPlanRequestWire = Schema.Struct({
+  objective: Schema.String,
+  planId: Schema.String,
+  projectId: Schema.optional(Schema.String),
+});
+
 export const RunHistoryEntryWire = Schema.Struct({
   runId: Schema.String,
   stepId: Schema.String,
@@ -983,6 +989,17 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
     HttpApiEndpoint.get("getFramework", "/api/product/frameworks/:frameworkId", {
       params: Schema.Struct({ frameworkId: Schema.String }),
       success: Schema.Array(FrameworkDefinitionWire),
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("buildFrameworkPlan", "/api/product/frameworks/:frameworkId/build", {
+      params: Schema.Struct({ frameworkId: Schema.String }),
+      payload: BuildFrameworkPlanRequestWire,
+      success: Schema.Struct({
+        plan: Schema.Unknown,
+        planFingerprint: Schema.String,
+      }),
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )

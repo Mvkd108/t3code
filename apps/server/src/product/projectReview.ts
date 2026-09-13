@@ -236,7 +236,7 @@ const makeProjectReview = Effect.gen(function* () {
               planId,
               stepId: run.stepId,
               worktreePath,
-              detail: run.errorDetail,
+              ...(run.errorDetail !== undefined ? { detail: run.errorDetail } : {}),
             });
             break;
           case "failed":
@@ -245,7 +245,7 @@ const makeProjectReview = Effect.gen(function* () {
               planId,
               stepId: run.stepId,
               worktreePath,
-              detail: run.errorDetail,
+              ...(run.errorDetail !== undefined ? { detail: run.errorDetail } : {}),
             });
             break;
           case "completed":

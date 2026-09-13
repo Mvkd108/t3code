@@ -141,20 +141,27 @@ export const worktreeList = (
   git(projectRoot, ["worktree", "list", "--porcelain"]).pipe(
     Effect.map((output) => {
       const entries: Array<WorktreeEntry> = [];
-      let current: Partial<WorktreeEntry> | null = null;
+      let current: { readonly worktreePath: string; head?: string; branch?: string } | null = null;
       for (const line of output.split("\n")) {
         const trimmed = line.trim();
         if (trimmed.startsWith("worktree ")) {
-          if (current?.worktreePath) entries.push(current as WorktreeEntry);
+          if (current) entries.push(current as WorktreeEntry);
           current = { worktreePath: trimmed.slice("worktree ".length) };
-        } else if (current && trimmed.startsWith("HEAD ")) {
-          current.head = trimmed.slice("HEAD ".length);
-        } else if (current && trimmed.startsWith("branch ")) {
+          continue;
+        }
+        const entry = current;
+        if (!entry) continue;
+        if (trimmed.startsWith("HEAD ")) {
+          current = { ...entry, head: trimmed.slice("HEAD ".length) };
+        } else if (trimmed.startsWith("branch ")) {
           const ref = trimmed.slice("branch ".length);
-          current.branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+          current = {
+            ...entry,
+            branch: ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref,
+          };
         }
       }
-      if (current?.worktreePath) entries.push(current as WorktreeEntry);
+      if (current) entries.push(current as WorktreeEntry);
       return entries;
     }),
   );
