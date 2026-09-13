@@ -10,6 +10,7 @@ import {
   PipelinePanel,
   PlanPreview,
   ProjectsPanel,
+  ReviewDetailPanel,
   RunPanel,
   type PlanPreviewProps,
 } from "./WorkspacePage";
@@ -313,5 +314,80 @@ describe("ProjectsPanel", () => {
       />,
     );
     expect(markup).toContain("No projects registered yet.");
+  });
+});
+
+describe("ReviewDetailPanel", () => {
+  const run: RunSummaryWire = {
+    run: {
+      runId: "plan-1",
+      planId: "plan-1",
+      stepId: "impl-0",
+      state: "completed",
+      worktreePath: "C:/repo/wt",
+      providerInstanceId: "fictional-orbit",
+      providerModelId: "orbit-nova-9",
+      message: "implement",
+      createdAt: "2026-09-13T00:00:00.000Z",
+      terminalAt: "2026-09-13T00:00:00.000Z",
+    },
+    events: [
+      { kind: "message-accepted", at: "2026-09-13T00:00:00.000Z" },
+      { kind: "completed", at: "2026-09-13T00:00:00.001Z" },
+    ],
+  };
+
+  const detail = {
+    evidence: {
+      evidenceId: "ev-1",
+      runId: "plan-1",
+      worktreePath: "C:/repo/wt",
+      baseRef: "abc1234",
+      currentRef: "working-tree",
+      diffFingerprint: "a".repeat(64),
+      changedFiles: ["main.py", "utils.py"],
+      conflicts: [],
+      trustedCheckResults: [
+        { checkId: "git-status", status: "passed", exitCode: 0, boundFingerprint: "a".repeat(64) },
+      ],
+      reviewFindings: [{ id: "f-1", severity: "blocking", summary: "the change breaks a test" }],
+      capturedAt: "2026-09-13T00:00:00.000Z",
+    },
+    reviewedFiles: [
+      {
+        filePath: "main.py",
+        patchHash: "h1",
+        reviewedAt: "2026-09-13T00:00:00.000Z",
+        current: true,
+      },
+    ],
+    mergeReadiness: { ready: false, reasons: ["an unresolved blocking review finding exists"] },
+  };
+
+  it("renders the review summary with merge readiness and the blocking reason", () => {
+    const markup = renderToStaticMarkup(
+      <ReviewDetailPanel
+        run={run}
+        detail={detail}
+        gate={{ allowed: false, reasons: ["blocked"] }}
+        selectedDiff={null}
+        busy={false}
+        onLoadReview={vi.fn()}
+        onSetReviewed={vi.fn()}
+        onLoadDiff={vi.fn()}
+        onAccept={vi.fn()}
+      />,
+    );
+    expect(markup).toContain("Not ready");
+    expect(markup).toContain("working-tree");
+    expect(markup).toContain("an unresolved blocking review finding exists");
+    // The review surface exposes every section.
+    expect(markup).toContain("Files");
+    expect(markup).toContain("Diff");
+    expect(markup).toContain("Checks");
+    expect(markup).toContain("Activity");
+    expect(markup).toContain("Findings");
+    // The accept action is disabled while the gate is closed.
+    expect(markup).toContain('disabled=""');
   });
 });

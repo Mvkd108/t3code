@@ -48,6 +48,7 @@ import {
   PipelinePanel,
   PlanPreview,
   ProjectsPanel,
+  ReviewDetailPanel,
   RunPanel,
 } from "./workspacePanels";
 
@@ -56,12 +57,14 @@ export {
   PipelinePanel,
   PlanPreview,
   ProjectsPanel,
+  ReviewDetailPanel,
   RunPanel,
 } from "./workspacePanels";
 export type {
   PlanPreviewProps,
   PipelinePanelProps,
   ProjectsPanelProps,
+  ReviewDetailPanelProps,
   RunPanelProps,
   PlanStepWire,
 } from "./workspacePanels";

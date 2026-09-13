@@ -7,15 +7,20 @@
  * the page into a monolith.
  */
 
+import { useState } from "react";
+
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Separator } from "~/components/ui/separator";
 
 import type {
+  AcceptanceGateWire,
+  DiffResultWire,
   PipelineStatusWire,
   ProjectInfoWire,
   ProjectOverviewWire,
+  ReviewDetailWire,
   RunSummaryWire,
 } from "./productApi";
 
@@ -563,6 +568,309 @@ export function RunPanel({ run, onAnswer, onCancel, onRecover }: RunPanelProps) 
             );
           })}
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+export interface ReviewDetailPanelProps {
+  readonly run: RunSummaryWire;
+  readonly detail: ReviewDetailWire;
+  readonly gate: AcceptanceGateWire | null;
+  readonly selectedDiff: DiffResultWire | null;
+  readonly busy: boolean;
+  readonly onLoadReview: (planId: string, stepId: string) => void;
+  readonly onSetReviewed: (planId: string, stepId: string, path: string, reviewed: boolean) => void;
+  readonly onLoadDiff: (planId: string, stepId: string, path: string) => void;
+  readonly onAccept: (accepted: boolean) => void;
+}
+
+type ReviewTab = "summary" | "files" | "diff" | "checks" | "activity" | "findings";
+
+const PAGE_SIZE = 100;
+
+/** One file at a time in the diff viewer; the full unified diff is secondary. */
+export function ReviewDetailPanel({
+  run,
+  detail,
+  gate,
+  selectedDiff,
+  busy,
+  onLoadReview,
+  onSetReviewed,
+  onLoadDiff,
+  onAccept,
+}: ReviewDetailPanelProps) {
+  const [tab, setTab] = useState<ReviewTab>("summary");
+  const [page, setPage] = useState(0);
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const evidence = detail.evidence;
+  const reviewedSet = new Map(
+    detail.reviewedFiles.filter((entry) => entry.current).map((entry) => [entry.filePath, entry]),
+  );
+  const pageCount = Math.max(1, Math.ceil(evidence.changedFiles.length / PAGE_SIZE));
+  const pageFiles = evidence.changedFiles.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+
+  const openDiff = (path: string) => {
+    setSelectedPath(path);
+    setTab("diff");
+    onLoadDiff(run.run.planId, run.run.stepId, path);
+  };
+
+  return (
+    <div className="rounded-lg border border-border bg-card p-4" aria-live="polite">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-base font-semibold">Review</h2>
+        <Badge variant={detail.mergeReadiness.ready ? "success" : "warning"}>
+          {detail.mergeReadiness.ready ? "Merge ready" : "Not ready"}
+        </Badge>
+        <Badge variant="outline">{evidence.diffFingerprint.slice(0, 12)}</Badge>
+        <div className="ml-auto flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => onLoadReview(run.run.planId, run.run.stepId)}
+          >
+            Re-verify
+          </Button>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => onAccept(false)}>
+            Reject
+          </Button>
+          <Button size="sm" disabled={busy || !gate?.allowed} onClick={() => onAccept(true)}>
+            Accept the result
+          </Button>
+        </div>
+      </div>
+      {gate && !gate.allowed && gate.reasons.length > 0 ? (
+        <p className="mt-2 text-sm text-destructive-foreground" role="status">
+          {gate.reasons.join("; ")}
+        </p>
+      ) : null}
+      {evidence.conflicts.length > 0 ? (
+        <p className="mt-2 text-sm text-destructive" role="status">
+          Conflicts: {evidence.conflicts.map((c) => c.path).join(", ")}
+        </p>
+      ) : null}
+
+      <div className="mt-3 flex flex-wrap gap-1" role="tablist" aria-label="Review sections">
+        {(
+          [
+            ["summary", "Summary"],
+            ["files", "Files"],
+            ["diff", "Diff"],
+            ["checks", "Checks"],
+            ["activity", "Activity"],
+            ["findings", "Findings"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={`rounded-md px-3 py-1.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              tab === key
+                ? "bg-accent text-accent-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "summary" ? (
+        <div className="mt-3 space-y-2 text-sm">
+          <p>
+            <span className="font-medium">Worktree:</span>{" "}
+            <span className="font-mono text-xs text-muted-foreground">{evidence.worktreePath}</span>
+          </p>
+          <p>
+            <span className="font-medium">Base → current:</span>{" "}
+            <span className="font-mono text-xs">
+              {evidence.baseRef} → {evidence.currentRef}
+            </span>
+          </p>
+          <p>
+            <span className="font-medium">Diff fingerprint:</span>{" "}
+            <span className="font-mono text-xs text-muted-foreground">
+              {evidence.diffFingerprint}
+            </span>
+          </p>
+          <p>
+            <span className="font-medium">Changed files:</span> {evidence.changedFiles.length}
+          </p>
+          <p>
+            <span className="font-medium">Captured:</span> {evidence.capturedAt}
+          </p>
+          {detail.mergeReadiness.reasons.length > 0 ? (
+            <ul className="list-disc pl-5 text-destructive-foreground">
+              {detail.mergeReadiness.reasons.map((reason, index) => (
+                <li key={index}>{reason}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+
+      {tab === "files" ? (
+        <div className="mt-3">
+          {pageFiles.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No changed files in this evidence capture.
+            </p>
+          ) : (
+            <ul className="space-y-1">
+              {pageFiles.map((file) => {
+                const reviewed = reviewedSet.has(file);
+                return (
+                  <li key={file} className="flex flex-wrap items-center gap-2 text-sm">
+                    <Button size="sm" variant="ghost" onClick={() => openDiff(file)}>
+                      {file}
+                    </Button>
+                    <Badge variant={reviewed ? "success" : "outline"}>
+                      {reviewed ? "reviewed" : "unreviewed"}
+                    </Badge>
+                    <Button
+                      size="sm"
+                      variant={reviewed ? "outline" : "secondary"}
+                      disabled={busy}
+                      onClick={() => onSetReviewed(run.run.planId, run.run.stepId, file, !reviewed)}
+                    >
+                      {reviewed ? "Mark unreviewed" : "Mark reviewed"}
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {evidence.changedFiles.length > PAGE_SIZE ? (
+            <div className="mt-3 flex items-center gap-2 text-sm">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page === 0}
+                onClick={() => setPage(page - 1)}
+              >
+                Previous
+              </Button>
+              <span className="text-muted-foreground">
+                {page + 1} / {pageCount}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={page >= pageCount - 1}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {tab === "diff" ? (
+        <div className="mt-3">
+          <div className="flex flex-wrap gap-1">
+            {evidence.changedFiles.slice(0, 12).map((file) => (
+              <Button
+                key={file}
+                size="sm"
+                variant={selectedPath === file ? "secondary" : "ghost"}
+                onClick={() => openDiff(file)}
+              >
+                {file.split("/").at(-1)}
+              </Button>
+            ))}
+          </div>
+          {selectedDiff ? (
+            <pre className="mt-3 max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">
+              {selectedDiff.diff.length > 0 ? selectedDiff.diff : "No diff (clean or binary)."}
+            </pre>
+          ) : selectedPath ? (
+            <p className="mt-3 text-sm text-muted-foreground">Loading diff…</p>
+          ) : (
+            <p className="mt-3 text-sm text-muted-foreground">
+              Select a changed file to view its diff.
+            </p>
+          )}
+        </div>
+      ) : null}
+
+      {tab === "checks" ? (
+        <ul className="mt-3 space-y-1">
+          {evidence.trustedCheckResults.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No trusted checks were run for this evidence.
+            </p>
+          ) : (
+            evidence.trustedCheckResults.map((check) => (
+              <li key={check.checkId} className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-mono text-xs">{check.checkId}</span>
+                <Badge
+                  variant={
+                    check.status === "passed"
+                      ? "success"
+                      : check.status === "failed"
+                        ? "destructive"
+                        : "warning"
+                  }
+                >
+                  {check.status}
+                </Badge>
+                <span className="text-xs text-muted-foreground">
+                  exit {check.exitCode ?? "n/a"}
+                </span>
+              </li>
+            ))
+          )}
+        </ul>
+      ) : null}
+
+      {tab === "activity" ? (
+        <ul className="mt-3 space-y-1">
+          {run.events.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No activity recorded.</p>
+          ) : (
+            run.events.map((event, index) => (
+              <li key={index} className="text-xs">
+                <span className="text-muted-foreground">{event.at}</span>{" "}
+                <Badge variant="outline" className="mx-1">
+                  {event.kind}
+                </Badge>
+              </li>
+            ))
+          )}
+        </ul>
+      ) : null}
+
+      {tab === "findings" ? (
+        <ul className="mt-3 space-y-1">
+          {evidence.reviewFindings.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No review findings recorded.</p>
+          ) : (
+            evidence.reviewFindings.map((finding) => (
+              <li key={finding.id} className="rounded-md border border-border p-2 text-sm">
+                <Badge
+                  variant={
+                    finding.severity === "blocking"
+                      ? "destructive"
+                      : finding.severity === "warning"
+                        ? "warning"
+                        : "outline"
+                  }
+                >
+                  {finding.severity}
+                </Badge>{" "}
+                <span className="font-mono text-xs text-muted-foreground">
+                  {finding.path ?? finding.id}
+                </span>
+                <span className="ml-2">{finding.summary}</span>
+              </li>
+            ))
+          )}
+        </ul>
       ) : null}
     </div>
   );
