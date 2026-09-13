@@ -332,8 +332,14 @@ describe("ReviewDetailPanel", () => {
       terminalAt: "2026-09-13T00:00:00.000Z",
     },
     events: [
-      { kind: "message-accepted", at: "2026-09-13T00:00:00.000Z" },
-      { kind: "completed", at: "2026-09-13T00:00:00.001Z" },
+      {
+        kind: "message-accepted",
+        id: "message-accepted:cmd-1",
+        at: "2026-09-13T00:00:00.000Z",
+        sessionId: "s-1",
+        operationId: "cmd-1",
+      },
+      { kind: "completed", id: "completed:t-1", at: "2026-09-13T00:00:00.001Z", sessionId: "s-1" },
     ],
   };
 
