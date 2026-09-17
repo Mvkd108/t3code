@@ -676,6 +676,41 @@ export function isRecoverableThreadResumeError(error: unknown): boolean {
   return RECOVERABLE_THREAD_RESUME_ERROR_SNIPPETS.some((snippet) => message.includes(snippet));
 }
 
+/**
+ * The codex app-server refuses every thread operation when its own
+ * configuration file fails to load, and reports it as a generic JSON-RPC
+ * invalid-request. The failure is not a protocol mismatch and retrying cannot
+ * clear it: the host's codex config has to be corrected. Rewriting the message
+ * here keeps the Codex-specific shape at this boundary while giving the
+ * operator the file, position, and reason they need to act.
+ */
+const CODEX_CONFIG_LOAD_FAILURE = "failed to load configuration";
+
+export function describeCodexThreadOpenFailure(
+  error: CodexErrors.CodexAppServerError,
+): CodexErrors.CodexAppServerError {
+  if (error._tag !== "CodexAppServerRequestError") {
+    return error;
+  }
+  const detail = error.errorMessage;
+  if (!detail.toLowerCase().includes(CODEX_CONFIG_LOAD_FAILURE)) {
+    return error;
+  }
+  const reason = detail.slice(detail.toLowerCase().indexOf(CODEX_CONFIG_LOAD_FAILURE)).trim();
+  return new CodexErrors.CodexAppServerRequestError({
+    code: error.code,
+    errorMessage:
+      `The codex provider refused to start a thread because its own configuration ` +
+      `could not be loaded, so no model was contacted. Correct the codex ` +
+      `configuration and try again — ${reason}`,
+    ...(error.data !== undefined ? { data: error.data } : {}),
+    ...(error.method !== undefined ? { method: error.method } : {}),
+    ...(error.requestId !== undefined ? { requestId: error.requestId } : {}),
+    operation: "receive-response",
+    cause: error,
+  });
+}
+
 const CodexThreadResumeMetadata = Schema.Struct({
   cwd: Schema.String,
   model: Schema.String,
@@ -719,7 +754,9 @@ export const openCodexThread = (input: {
   });
 
   if (resumeThreadId === undefined) {
-    return input.client.request("thread/start", startParams);
+    return input.client
+      .request("thread/start", startParams)
+      .pipe(Effect.mapError(describeCodexThreadOpenFailure));
   }
 
   // Older providers may still return history despite excludeTurns. Only the
@@ -752,6 +789,7 @@ export const openCodexThread = (input: {
           cause: error,
         }).pipe(Effect.andThen(input.client.request("thread/start", startParams))),
       ),
+      Effect.mapError(describeCodexThreadOpenFailure),
     );
 };
 

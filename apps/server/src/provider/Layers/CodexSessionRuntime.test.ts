@@ -949,3 +949,164 @@ describe("openCodexThread", () => {
     }),
   );
 });
+
+/**
+ * The `thread/start` contract against the installed codex app-server.
+ *
+ * A previous handoff recorded Codex turns as blocked by a T3-to-codex
+ * `thread/start` schema mismatch. Probing the installed `codex app-server`
+ * (codex-cli 0.125.0) showed the request the product builds is accepted and the
+ * reply matches the generated schema; the real failure was the host's own
+ * codex configuration failing to load, which the app-server reports as a
+ * generic JSON-RPC invalid request. These tests pin both halves so a genuine
+ * schema drift is caught and the misdiagnosis is not repeated.
+ */
+describe("codex thread/start contract", () => {
+  const decodeStartParams = Schema.decodeUnknownSync(EffectCodexSchema.V2ThreadStartParams);
+
+  it("accepts the params the product builds for every runtime mode", () => {
+    for (const runtimeMode of ["approval-required", "auto-accept-edits", "auto", "full-access"]) {
+      const opened: Array<unknown> = [];
+      Effect.runSync(
+        openCodexThread({
+          client: {
+            request: (_method, payload) => {
+              opened.push(payload);
+              return Effect.succeed(makeThreadOpenResponse("fresh-thread"));
+            },
+            raw: { request: () => Effect.die("no resume expected") },
+          },
+          threadId: ThreadId.make("thread-1"),
+          runtimeMode: runtimeMode as never,
+          cwd: "/tmp/project",
+          requestedModel: "gpt-5.3-codex",
+          serviceTier: "fast",
+          resumeThreadId: undefined,
+        }),
+      );
+
+      NodeAssert.equal(opened.length, 1);
+      // Throws if the product ever builds params the provider schema rejects.
+      decodeStartParams(opened[0]);
+    }
+  });
+
+  it("decodes a real 0.125.0 thread/start reply into the metadata the runtime keeps", () => {
+    // Captured verbatim from `codex app-server` (codex-cli 0.125.0); paths and
+    // identifiers are placeholders, and no secret is present.
+    const live = {
+      thread: {
+        id: "01a0b0c8-ecc4-7c33-ac42-1e8940cdb76f",
+        forkedFromId: null,
+        preview: "",
+        ephemeral: false,
+        modelProvider: "openai",
+        createdAt: 1789672353,
+        updatedAt: 1789672353,
+        status: { type: "idle" },
+        path: "/tmp/sessions/rollout.jsonl",
+        cwd: "/tmp/project",
+        cliVersion: "0.125.0",
+        source: "vscode",
+        agentNickname: null,
+        agentRole: null,
+        gitInfo: null,
+        name: null,
+        turns: [],
+      },
+      model: "gpt-5.6-sol",
+      modelProvider: "openai",
+      serviceTier: "fast",
+      cwd: "/tmp/project",
+      instructionSources: [],
+      approvalPolicy: "untrusted",
+      approvalsReviewer: "user",
+      sandbox: { type: "readOnly", access: { type: "fullAccess" }, networkAccess: false },
+      reasoningEffort: "high",
+    };
+
+    const opened = Effect.runSync(
+      openCodexThread({
+        client: {
+          request: () =>
+            Effect.succeed(
+              live as unknown as CodexRpc.ClientRequestResponsesByMethod["thread/start"],
+            ),
+          raw: { request: () => Effect.die("no resume expected") },
+        },
+        threadId: ThreadId.make("thread-1"),
+        runtimeMode: "approval-required",
+        cwd: "/tmp/project",
+        requestedModel: undefined,
+        serviceTier: undefined,
+        resumeThreadId: undefined,
+      }),
+    );
+
+    NodeAssert.equal(opened.thread.id, "01a0b0c8-ecc4-7c33-ac42-1e8940cdb76f");
+    NodeAssert.equal(opened.model, "gpt-5.6-sol");
+    NodeAssert.equal(opened.cwd, "/tmp/project");
+  });
+
+  it("turns a codex configuration load failure into an actionable diagnostic", () => {
+    const error = Effect.runSync(
+      openCodexThread({
+        client: {
+          request: () =>
+            Effect.fail(
+              // The verbatim shape codex 0.125.0 returns when its config is bad.
+              CodexErrors.CodexAppServerRequestError.fromProtocolError(
+                {
+                  code: -32600,
+                  message:
+                    "failed to load configuration: /home/dev/.codex/config.toml:8:16: unknown variant `default`, expected `fast` or `flex`",
+                },
+                "thread/start",
+                "2",
+              ),
+            ),
+          raw: { request: () => Effect.die("no resume expected") },
+        },
+        threadId: ThreadId.make("thread-1"),
+        runtimeMode: "approval-required",
+        cwd: "/tmp/project",
+        requestedModel: undefined,
+        serviceTier: undefined,
+        resumeThreadId: undefined,
+      }).pipe(Effect.flip),
+    );
+
+    NodeAssert.ok(isCodexAppServerRequestError(error));
+    NodeAssert.equal(error.code, -32600);
+    // The operator is told no model was contacted and what to correct.
+    NodeAssert.ok(error.errorMessage.includes("no model was contacted"));
+    NodeAssert.ok(error.errorMessage.includes("config.toml:8:16"));
+    NodeAssert.ok(error.errorMessage.includes("expected `fast` or `flex`"));
+  });
+
+  it("leaves unrelated thread/start failures untouched", () => {
+    const error = Effect.runSync(
+      openCodexThread({
+        client: {
+          request: () =>
+            Effect.fail(
+              new CodexErrors.CodexAppServerRequestError({
+                code: -32603,
+                errorMessage: "timed out waiting for server",
+              }),
+            ),
+          raw: { request: () => Effect.die("no resume expected") },
+        },
+        threadId: ThreadId.make("thread-1"),
+        runtimeMode: "auto",
+        cwd: "/tmp/project",
+        requestedModel: undefined,
+        serviceTier: undefined,
+        resumeThreadId: undefined,
+      }).pipe(Effect.flip),
+    );
+
+    NodeAssert.ok(isCodexAppServerRequestError(error));
+    NodeAssert.equal(error.errorMessage, "timed out waiting for server");
+  });
+});
