@@ -24,7 +24,7 @@ import {
   type TrustedCheckResult,
 } from "@review-workspace-next/product-domain";
 import { runTrustedCheck } from "@review-workspace-next/product-domain";
-import type { ProductStoreFailure } from "@review-workspace-next/product-store";
+import type { ProductRunRecord, ProductStoreFailure } from "@review-workspace-next/product-store";
 import { ProductStore } from "@review-workspace-next/product-store";
 
 import {
@@ -55,6 +55,20 @@ export interface ReviewDetail {
     readonly patchHash: string;
     readonly reviewedAt: string;
     readonly current: boolean;
+  }>;
+  /**
+   * The step's required trusted-check contract. Required and advisory results
+   * are distinguished by this list, not by a global check definition flag: a
+   * check that is required for one step may be advisory for another.
+   */
+  readonly requiredCheckIds: ReadonlyArray<string>;
+  /**
+   * Current working-tree status per recorded changed file. `gone` means the
+   * file is no longer part of the change set Git reports now.
+   */
+  readonly fileStatuses: ReadonlyArray<{
+    readonly filePath: string;
+    readonly status: string;
   }>;
   readonly mergeReadiness: MergeReadiness;
 }
@@ -142,6 +156,7 @@ const makeVerification = Effect.gen(function* () {
     });
     return {
       baseRef,
+      identities,
       changedFiles: identities.map((file) => file.path),
       conflicts: conflicts.map((path): ConflictRecord => ({ path, message: "unmerged" })),
       fingerprint,
@@ -280,6 +295,63 @@ const makeVerification = Effect.gen(function* () {
     return { run: stored.value, evidence: evidence.value };
   });
 
+  const requiredCheckIdsFor = Effect.fn("verification.requiredCheckIdsFor")(function* (
+    planId: string,
+    stepId: string,
+  ) {
+    const plan = yield* store.loadPlan(planId);
+    const step = Option.isSome(plan)
+      ? plan.value.steps.find((candidate) => candidate.id === stepId)
+      : undefined;
+    return step?.requiredChecks ?? [];
+  });
+
+  /**
+   * The single blocking-reason computation shared by the review surface and the
+   * acceptance gate. Both must agree: a review surface that reports "merge
+   * ready" while the gate would refuse acceptance is the product lying about
+   * verified state. Evidence freshness is re-derived from Git on every call
+   * because only current Git inspection can make work review-ready.
+   */
+  const readinessReasons = Effect.fn("verification.readinessReasons")(function* (
+    run: ProductRunRecord,
+    stepId: string,
+    evidence: VerificationEvidence,
+  ) {
+    const reasons: Array<string> = [];
+    if (run.state !== "completed") {
+      reasons.push("the run is not terminal and technically complete");
+    }
+    const gitState = yield* currentGitFingerprint(run.worktreePath);
+    if (evidence.diffFingerprint !== gitState.fingerprint) {
+      reasons.push("verification evidence is stale relative to the current Git state");
+    }
+    if (evidence.conflicts.length > 0) {
+      reasons.push(
+        `unresolved conflicts in ${evidence.conflicts.map((conflict) => conflict.path).join(", ")}`,
+      );
+    }
+    if (
+      evidence.reviewFindings.some(
+        (finding) => finding.severity === "blocking" && finding.correctionRunId === undefined,
+      )
+    ) {
+      reasons.push("an unresolved blocking review finding exists");
+    }
+    const requiredCheckIds = yield* requiredCheckIdsFor(run.planId, stepId);
+    for (const checkId of requiredCheckIds) {
+      const result = evidence.trustedCheckResults.find((entry) => entry.checkId === checkId);
+      if (!result) {
+        reasons.push(`required trusted check ${checkId} has not run for the current evidence`);
+      } else if (result.status !== "passed" || result.exitCode !== 0) {
+        reasons.push(`required trusted check ${checkId} did not pass for the current evidence`);
+      } else if (result.boundFingerprint !== evidence.diffFingerprint) {
+        reasons.push(`required trusted check ${checkId} is bound to older evidence`);
+      }
+    }
+    return { reasons, requiredCheckIds, gitState };
+  });
+
   const reviewDetail: VerificationShape["reviewDetail"] = Effect.fn("verification.reviewDetail")(
     function* (runId, stepId) {
       const { run, evidence } = yield* requireRunWithEvidence(runId, stepId);
@@ -295,23 +367,27 @@ const makeVerification = Effect.gen(function* () {
         ...entry,
         current: evidence.changedFiles.includes(entry.filePath) && reviewedSet.has(entry.filePath),
       }));
-      const reasons: Array<string> = [];
-      if (evidence.conflicts.length > 0) {
-        reasons.push(`unresolved conflicts in ${evidence.conflicts.map((c) => c.path).join(", ")}`);
-      }
-      if (evidence.trustedCheckResults.some((result) => result.status === "failed")) {
-        reasons.push("a required trusted check failed");
-      }
-      if (
-        evidence.reviewFindings.some(
-          (f) => f.severity === "blocking" && f.correctionRunId === undefined,
-        )
-      ) {
-        reasons.push("an unresolved blocking review finding exists");
-      }
+      const { reasons, requiredCheckIds, gitState } = yield* readinessReasons(
+        run,
+        stepId,
+        evidence,
+      );
+      // Per-file status is read from the working tree that Git reports now, not
+      // from the recorded evidence, so the operator filtering by status is
+      // filtering on current facts. A file the evidence recorded that has since
+      // left the change set is reported as `gone`.
+      const statusByPath = new Map(
+        gitState.identities.map((identity) => [identity.path, identity.status]),
+      );
+      const fileStatuses = evidence.changedFiles.map((filePath) => ({
+        filePath,
+        status: statusByPath.get(filePath) ?? "gone",
+      }));
       return {
         evidence,
         reviewedFiles,
+        fileStatuses,
+        requiredCheckIds,
         mergeReadiness: { ready: reasons.length === 0, reasons },
       };
     },
@@ -361,48 +437,18 @@ const makeVerification = Effect.gen(function* () {
         } satisfies VerificationError);
       }
       const run = stored.value;
-      const reasons: Array<string> = [];
-      if (run.state !== "completed") {
-        reasons.push("the run is not terminal and technically complete");
-      }
       const evidence = yield* latestEvidence(input.runId, input.stepId);
       if (Option.isNone(evidence)) {
+        const reasons: Array<string> = [];
+        if (run.state !== "completed") {
+          reasons.push("the run is not terminal and technically complete");
+        }
         reasons.push("no verification evidence has been captured");
-      } else {
-        // Evidence must still match the current Git state.
-        const gitState = yield* currentGitFingerprint(run.worktreePath);
-        if (evidence.value.diffFingerprint !== gitState.fingerprint) {
-          reasons.push("verification evidence is stale relative to the current Git state");
-        }
-        if (evidence.value.conflicts.length > 0) {
-          reasons.push("the worktree has unresolved conflicts");
-        }
-        if (
-          evidence.value.reviewFindings.some(
-            (finding) => finding.severity === "blocking" && finding.correctionRunId === undefined,
-          )
-        ) {
-          reasons.push("an unresolved blocking review finding exists");
-        }
-        // Required trusted checks must have passed for the current fingerprint.
-        const plan = yield* store.loadPlan(run.planId);
-        const step = Option.isSome(plan)
-          ? plan.value.steps.find((candidate) => candidate.id === input.stepId)
-          : undefined;
-        for (const checkId of step?.requiredChecks ?? []) {
-          const result = evidence.value.trustedCheckResults.find(
-            (entry) => entry.checkId === checkId,
-          );
-          if (
-            !result ||
-            result.status !== "passed" ||
-            result.exitCode !== 0 ||
-            result.boundFingerprint !== evidence.value.diffFingerprint
-          ) {
-            reasons.push(`required trusted check ${checkId} did not pass for the current evidence`);
-          }
-        }
+        return { allowed: false, reasons };
       }
+      // The gate and the review surface share one reason computation, so a
+      // surface that says "merge ready" can never disagree with the gate.
+      const { reasons } = yield* readinessReasons(run, input.stepId, evidence.value);
       return { allowed: reasons.length === 0, reasons };
     });
 

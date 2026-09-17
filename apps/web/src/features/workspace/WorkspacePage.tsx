@@ -28,27 +28,25 @@ import { AdaptiveWorkspaceSurface } from "../adaptive-workspace-v2/AdaptiveWorks
 
 import {
   productApi,
-  type AcceptanceGateWire,
   type ConversationResultWire,
   type ConversationViewWire,
-  type DiffResultWire,
   type PipelineStatusWire,
   type ProjectInfoWire,
   type ProjectOverviewWire,
   type ProviderWire,
-  type ReviewDetailWire,
   type RunEntryWire,
   type RunHistoryEntryWire,
   type RunSummaryWire,
   type VerificationEvidenceWire,
 } from "./productApi";
 import { useAdaptiveWorkspace } from "./adaptiveWorkspaceState";
+import { ReviewDetailPanel } from "./reviewDetailPanel";
+import { useReviewDetail } from "./reviewDetailState";
 import {
   DraftPlanWire,
   PipelinePanel,
   PlanPreview,
   ProjectsPanel,
-  ReviewDetailPanel,
   RunPanel,
 } from "./workspacePanels";
 
@@ -57,14 +55,14 @@ export {
   PipelinePanel,
   PlanPreview,
   ProjectsPanel,
-  ReviewDetailPanel,
   RunPanel,
 } from "./workspacePanels";
+export { ReviewDetailPanel } from "./reviewDetailPanel";
+export type { ReviewDetailPanelProps } from "./reviewDetailPanel";
 export type {
   PlanPreviewProps,
   PipelinePanelProps,
   ProjectsPanelProps,
-  ReviewDetailPanelProps,
   RunPanelProps,
   PlanStepWire,
 } from "./workspacePanels";
@@ -90,9 +88,6 @@ export function WorkspacePage() {
   const [runs, setRuns] = useState<ReadonlyArray<RunEntryWire>>([]);
   const [runDetail, setRunDetail] = useState<RunSummaryWire | null>(null);
   const [evidence, setEvidence] = useState<VerificationEvidenceWire | null>(null);
-  const [reviewDetail, setReviewDetail] = useState<ReviewDetailWire | null>(null);
-  const [selectedDiff, setSelectedDiff] = useState<DiffResultWire | null>(null);
-  const [gate, setGate] = useState<AcceptanceGateWire | null>(null);
   const [pipeline, setPipeline] = useState<PipelineStatusWire | null>(null);
   const [runHistory, setRunHistory] = useState<ReadonlyArray<RunHistoryEntryWire>>([]);
   const [busy, setBusy] = useState(false);
@@ -286,48 +281,8 @@ export function WorkspacePage() {
   const verify = async (planId: string, stepId: string) => {
     setBusy(true);
     try {
-      const captured = await productApi.verifyRun(planId, stepId);
-      setEvidence(captured);
-      setGate(await productApi.acceptanceGate(planId, stepId));
+      setEvidence(await productApi.verifyRun(planId, stepId));
       setTab("verify");
-    } catch (cause) {
-      reportError(cause);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const loadReviewDetail = useCallback(async (planId: string, stepId: string) => {
-    try {
-      const detail = await productApi.reviewDetail(planId, stepId);
-      setReviewDetail(detail);
-      setGate(await productApi.acceptanceGate(planId, stepId));
-    } catch {
-      // No evidence captured yet.
-    }
-  }, []);
-
-  const handleSetReviewed = async (
-    planId: string,
-    stepId: string,
-    path: string,
-    reviewed: boolean,
-  ) => {
-    setBusy(true);
-    try {
-      await productApi.setFileReviewed(planId, stepId, path, reviewed);
-      await loadReviewDetail(planId, stepId);
-    } catch (cause) {
-      reportError(cause);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleLoadDiff = async (planId: string, stepId: string, path: string) => {
-    setBusy(true);
-    try {
-      setSelectedDiff(await productApi.perFileDiff(planId, stepId, path));
     } catch (cause) {
       reportError(cause);
     } finally {
@@ -346,7 +301,6 @@ export function WorkspacePage() {
         decidedBy: "operator",
         note: accepted ? "accepted from the workspace" : "rejected from the workspace",
       });
-      setGate(await productApi.acceptanceGate(runDetail.run.planId, runDetail.run.stepId));
     } catch (cause) {
       reportError(cause);
     } finally {
@@ -358,12 +312,6 @@ export function WorkspacePage() {
     if (!lastResult?.draftPlan) return undefined;
     return lastResult.draftPlan as unknown as DraftPlanWire;
   }, [lastResult]);
-
-  useEffect(() => {
-    if (runDetail?.run.planId && tab === "verify") {
-      void loadReviewDetail(runDetail.run.planId, runDetail.run.stepId);
-    }
-  }, [runDetail, tab, loadReviewDetail]);
 
   useEffect(() => {
     if (draftPlan?.planId) void refreshPipeline(draftPlan.planId);
@@ -810,34 +758,15 @@ export function WorkspacePage() {
 
         {tab === "verify" ? (
           <section aria-label="Verify workspace">
-            {runDetail && reviewDetail ? (
-              <ReviewDetailPanel
-                run={runDetail}
-                detail={reviewDetail}
-                gate={gate}
-                selectedDiff={selectedDiff}
+            {runDetail ? (
+              <ReviewSection
+                runDetail={runDetail}
+                accepted={adaptive.selectedRun?.accepted}
+                decidedAt={adaptive.selectedRun?.decidedAt}
                 busy={busy}
-                onLoadReview={(planId, stepId) => void loadReviewDetail(planId, stepId)}
-                onSetReviewed={(planId, stepId, path, reviewed) =>
-                  void handleSetReviewed(planId, stepId, path, reviewed)
-                }
-                onLoadDiff={(planId, stepId, path) => void handleLoadDiff(planId, stepId, path)}
+                onVerify={() => void verify(runDetail.run.planId, runDetail.run.stepId)}
                 onAccept={(accepted) => void accept(accepted)}
               />
-            ) : runDetail ? (
-              <div className="rounded-lg border border-border bg-card p-4">
-                <p className="text-sm text-muted-foreground">
-                  No evidence captured for this run yet.
-                </p>
-                <div className="mt-3">
-                  <Button
-                    disabled={busy}
-                    onClick={() => void verify(runDetail.run.planId, runDetail.run.stepId)}
-                  >
-                    Verify against Git
-                  </Button>
-                </div>
-              </div>
             ) : (
               <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
                 Select a run to review its Git evidence, checks, and acceptance history.
@@ -847,5 +776,65 @@ export function WorkspacePage() {
         ) : null}
       </main>
     </div>
+  );
+}
+
+interface ReviewSectionProps {
+  readonly runDetail: RunSummaryWire;
+  readonly accepted: boolean | undefined;
+  readonly decidedAt: string | undefined;
+  readonly busy: boolean;
+  readonly onVerify: () => void;
+  readonly onAccept: (accepted: boolean) => void;
+}
+
+/**
+ * Holds the review-detail state for one selected run. The hook is called from
+ * a dedicated component so it runs unconditionally for whichever run is
+ * selected, and switching runs remounts it with a clean per-file selection.
+ */
+function ReviewSection({
+  runDetail,
+  accepted,
+  decidedAt,
+  busy,
+  onVerify,
+  onAccept,
+}: ReviewSectionProps) {
+  const detail = useReviewDetail(runDetail.run.planId, runDetail.run.stepId);
+
+  if (!detail.review) {
+    return (
+      <div className="rounded-lg border border-border bg-card p-4">
+        <p className="text-sm text-muted-foreground">
+          {detail.loading
+            ? "Loading the review evidence…"
+            : "No evidence captured for this run yet. Only fresh Git inspection can make the change review-ready."}
+        </p>
+        {detail.error && !detail.loading ? (
+          <p className="mt-1 text-xs text-muted-foreground">{detail.error}</p>
+        ) : null}
+        <div className="mt-3">
+          <Button disabled={busy || detail.loading} onClick={onVerify}>
+            Verify against Git
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <ReviewDetailPanel
+      planId={runDetail.run.planId}
+      stepId={runDetail.run.stepId}
+      worktreePath={runDetail.run.worktreePath}
+      runState={runDetail.run.state}
+      accepted={accepted}
+      decidedAt={decidedAt}
+      runDetail={runDetail}
+      detail={detail}
+      onVerify={onVerify}
+      onAccept={onAccept}
+    />
   );
 }

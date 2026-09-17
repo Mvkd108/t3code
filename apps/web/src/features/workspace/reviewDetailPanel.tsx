@@ -26,6 +26,8 @@ export interface ReviewDetailPanelProps {
   readonly decidedAt: string | undefined;
   readonly runDetail: RunSummaryWire | null;
   readonly detail: ReviewDetailState;
+  /** Re-runs host verification against Git; a refresh alone only re-reads. */
+  readonly onVerify: () => void;
   readonly onAccept: (accepted: boolean) => void;
 }
 
@@ -46,10 +48,28 @@ const runStateLabel: Record<string, string> = {
 function checkTone(state: string): "success" | "destructive" | "warning" | "info" | "outline" {
   if (state === "passed") return "success";
   if (state === "failed") return "destructive";
-  if (state === "stale") return "warning";
+  if (state === "stale" || state === "not run") return "warning";
   if (state === "running") return "info";
   return "outline";
 }
+
+/** Git porcelain status letters, spelled out for the file list. */
+const statusLabel: Record<string, string> = {
+  M: "modified",
+  A: "added",
+  D: "deleted",
+  R: "renamed",
+  C: "copied",
+  "??": "new",
+  gone: "gone",
+};
+
+const FILE_FILTERS = [
+  ["all", "All"],
+  ["unreviewed", "Unreviewed"],
+  ["reviewed", "Reviewed"],
+  ["gone", "Gone"],
+] as const;
 
 export function ReviewDetailPanel({
   planId,
@@ -60,6 +80,7 @@ export function ReviewDetailPanel({
   decidedAt,
   runDetail,
   detail,
+  onVerify,
   onAccept,
 }: ReviewDetailPanelProps) {
   const [page, setPage] = useState(0);
@@ -79,6 +100,14 @@ export function ReviewDetailPanel({
   const selectedDiff = detail.selectedFile
     ? (detail.diffByFile[detail.selectedFile] ?? null)
     : null;
+
+  // Disabled controls always say why. When the review surface has no evidence
+  // at all, that is itself the reason acceptance is unavailable.
+  const acceptBlockedId = `accept-blocked-${planId}-${stepId}`;
+  const acceptBlockedReason = mergeReadiness?.ready
+    ? null
+    : (mergeReadiness?.reasons.join("; ") ??
+      "no verification evidence has been captured for this run");
 
   return (
     <section aria-label="Review detail" className="space-y-3">
@@ -104,19 +133,33 @@ export function ReviewDetailPanel({
         {accepted === true ? <Badge variant="success">accepted</Badge> : null}
         {accepted === false ? <Badge variant="destructive">rejected</Badge> : null}
         <div className="ml-auto flex gap-2">
-          <Button size="sm" disabled={!mergeReadiness?.ready} onClick={() => onAccept(true)}>
-            Accept the result
-          </Button>
           <Button
             size="sm"
-            variant="outline"
             disabled={!mergeReadiness?.ready}
-            onClick={() => onAccept(false)}
+            title={acceptBlockedReason ?? undefined}
+            aria-describedby={acceptBlockedReason ? acceptBlockedId : undefined}
+            onClick={() => onAccept(true)}
           >
+            Accept the result
+          </Button>
+          {/*
+            Rejection stays available whatever the evidence says: refusing work
+            is exactly what the operator does when it is not merge ready. Only
+            acceptance is gated.
+          */}
+          <Button size="sm" variant="outline" onClick={() => onAccept(false)}>
             Reject with a note
+          </Button>
+          <Button size="sm" variant="ghost" onClick={onVerify}>
+            Re-verify against Git
           </Button>
         </div>
       </div>
+      {acceptBlockedReason ? (
+        <p id={acceptBlockedId} className="text-xs text-muted-foreground">
+          Acceptance is unavailable: {acceptBlockedReason}
+        </p>
+      ) : null}
 
       {mergeReadiness ? (
         <div
@@ -173,27 +216,70 @@ export function ReviewDetailPanel({
 
       <div className="grid gap-3 lg:grid-cols-[minmax(16rem,20rem)_1fr]">
         <div className="rounded-lg border border-border bg-card">
-          <div className="border-b border-border px-3 py-2">
-            <h3 className="text-sm font-medium">Files</h3>
-            <p className="text-[10px] text-muted-foreground">
-              page {page + 1} of {pageCount} · {detail.files.length} total
-            </p>
+          <div className="space-y-2 border-b border-border px-3 py-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <h3 className="text-sm font-medium">Files</h3>
+              <p className="text-[10px] text-muted-foreground">
+                page {page + 1} of {pageCount} · {detail.files.length} of {detail.allFiles.length}
+              </p>
+            </div>
+            <div role="group" aria-label="Filter changed files" className="flex flex-wrap gap-1">
+              {FILE_FILTERS.map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={detail.filter === value}
+                  onClick={() => {
+                    detail.setFilter(value);
+                    setPage(0);
+                  }}
+                  className={`rounded border px-2 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    detail.filter === value
+                      ? "border-primary bg-primary/10 font-medium"
+                      : "border-border text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
-          <ul className="max-h-[28rem] overflow-y-auto p-2">
+          {/*
+            Arrow keys move between files without leaving the list, so the whole
+            review is operable from the keyboard.
+          */}
+          <ul
+            className="max-h-[28rem] overflow-y-auto p-2"
+            aria-label="Changed files"
+            onKeyDown={(event) => {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                detail.nextFile();
+              } else if (event.key === "ArrowUp") {
+                event.preventDefault();
+                detail.previousFile();
+              }
+            }}
+          >
             {pageFiles.length === 0 ? (
               <li className="px-2 py-4 text-center text-xs text-muted-foreground">
-                No changed files.
+                {detail.allFiles.length === 0 ? "No changed files." : "No files match this filter."}
               </li>
             ) : (
               pageFiles.map((path, offset) => {
                 const index = page * REVIEW_FILE_PAGE_SIZE + offset;
                 const selected = index === detail.selectedIndex;
                 const reviewed = detail.reviewedPaths.has(path);
+                const status = detail.statusByPath[path] ?? "";
+                const statusText = statusLabel[status] ?? status;
                 return (
                   <li key={path}>
                     <button
                       type="button"
                       aria-current={selected ? "true" : undefined}
+                      aria-label={`${path}, ${statusText || "changed"}, ${
+                        reviewed ? "reviewed" : "not reviewed"
+                      }`}
                       onClick={() => detail.selectFile(index)}
                       className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                         selected ? "bg-accent text-accent-foreground" : "hover:bg-muted"
@@ -206,7 +292,15 @@ export function ReviewDetailPanel({
                           <Badge variant="outline">open</Badge>
                         )}
                       </span>
-                      <span className="truncate font-mono">{path}</span>
+                      <span
+                        aria-hidden="true"
+                        className="w-16 flex-none truncate text-[10px] uppercase tracking-wide text-muted-foreground"
+                      >
+                        {statusText}
+                      </span>
+                      <span aria-hidden="true" className="truncate font-mono">
+                        {path}
+                      </span>
                     </button>
                   </li>
                 );

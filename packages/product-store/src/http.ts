@@ -412,6 +412,12 @@ export const ReviewedFileWire = Schema.Struct({
   current: Schema.Boolean,
 });
 
+/** Current working-tree status for a recorded changed file; `gone` if removed. */
+export const FileStatusWire = Schema.Struct({
+  filePath: Schema.String,
+  status: Schema.String,
+});
+
 export const MergeReadinessWire = Schema.Struct({
   ready: Schema.Boolean,
   reasons: Schema.Array(Schema.String),
@@ -420,6 +426,9 @@ export const MergeReadinessWire = Schema.Struct({
 export const ReviewDetailWire = Schema.Struct({
   evidence: VerificationEvidenceWire,
   reviewedFiles: Schema.Array(ReviewedFileWire),
+  /** The step's required trusted-check contract; everything else is advisory. */
+  requiredCheckIds: Schema.Array(Schema.String),
+  fileStatuses: Schema.Array(FileStatusWire),
   mergeReadiness: MergeReadinessWire,
 });
 

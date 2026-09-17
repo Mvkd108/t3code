@@ -16,21 +16,19 @@ export interface ReviewDetailState {
   readonly review: ReviewDetailWire | null;
   readonly loading: boolean;
   readonly error: string | null;
+  /** Changed files after the operator's filter; selection indexes into this. */
   readonly files: ReadonlyArray<string>;
+  /** Every recorded changed file, before filtering. */
+  readonly allFiles: ReadonlyArray<string>;
+  readonly statusByPath: Readonly<Record<string, string>>;
+  readonly filter: ReviewFileFilter;
+  readonly setFilter: (filter: ReviewFileFilter) => void;
   readonly selectedIndex: number;
   readonly selectedFile: string | null;
   readonly diffByFile: Readonly<Record<string, string>>;
   readonly reviewedPaths: ReadonlySet<string>;
-  readonly requiredChecks: ReadonlyArray<{
-    readonly checkId: string;
-    readonly label: string;
-    readonly state: string;
-  }>;
-  readonly advisoryChecks: ReadonlyArray<{
-    readonly checkId: string;
-    readonly label: string;
-    readonly state: string;
-  }>;
+  readonly requiredChecks: ReadonlyArray<CheckView>;
+  readonly advisoryChecks: ReadonlyArray<CheckView>;
   readonly selectFile: (index: number) => void;
   readonly nextFile: () => void;
   readonly previousFile: () => void;
@@ -41,6 +39,65 @@ export interface ReviewDetailState {
 
 const FILE_PAGE_SIZE = 50;
 
+export type ReviewFileFilter = "all" | "unreviewed" | "reviewed" | "gone";
+
+export interface CheckView {
+  readonly checkId: string;
+  readonly label: string;
+  readonly state: string;
+}
+
+/**
+ * Required versus advisory comes from the step's own contract
+ * (`requiredCheckIds`), not from a global definition flag: the same check can be
+ * required for one step and advisory for another. A required check with no
+ * result is reported as `not run`, because a missing required check blocks
+ * acceptance exactly like a failed one.
+ */
+export function classifyChecks(
+  requiredCheckIds: ReadonlyArray<string>,
+  results: ReadonlyArray<{ readonly checkId: string; readonly status: string }>,
+  definitions: ReadonlyArray<CheckDefinitionWire>,
+): {
+  readonly requiredChecks: ReadonlyArray<CheckView>;
+  readonly advisoryChecks: ReadonlyArray<CheckView>;
+} {
+  const defByCheckId = new Map(definitions.map((def) => [def.checkId, def]));
+  const resultByCheckId = new Map(results.map((result) => [result.checkId, result]));
+  const label = (checkId: string) => defByCheckId.get(checkId)?.checkId ?? checkId;
+  const requiredSet = new Set(requiredCheckIds);
+
+  return {
+    requiredChecks: requiredCheckIds.map((checkId) => ({
+      checkId,
+      label: label(checkId),
+      state: resultByCheckId.get(checkId)?.status ?? "not run",
+    })),
+    advisoryChecks: results
+      .filter((result) => !requiredSet.has(result.checkId))
+      .map((result) => ({
+        checkId: result.checkId,
+        label: label(result.checkId),
+        state: result.status,
+      })),
+  };
+}
+
+/** Narrows the changed-file list to the operator's chosen view. */
+export function filterReviewFiles(
+  allFiles: ReadonlyArray<string>,
+  filter: ReviewFileFilter,
+  reviewedPaths: ReadonlySet<string>,
+  statusByPath: Readonly<Record<string, string>>,
+): ReadonlyArray<string> {
+  if (filter === "all") return allFiles;
+  return allFiles.filter((path) => {
+    if (filter === "reviewed") return reviewedPaths.has(path);
+    if (filter === "unreviewed") return !reviewedPaths.has(path);
+    return statusByPath[path] === "gone";
+  });
+}
+
 export function useReviewDetail(planId: string, stepId: string): ReviewDetailState {
   const [review, setReview] = useState<ReviewDetailWire | null>(null);
   const [checkDefs, setCheckDefs] = useState<ReadonlyArray<CheckDefinitionWire>>([]);
@@ -48,6 +105,7 @@ export function useReviewDetail(planId: string, stepId: string): ReviewDetailSta
   const [error, setError] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [diffByFile, setDiffByFile] = useState<Readonly<Record<string, string>>>({});
+  const [filter, setFilter] = useState<ReviewFileFilter>("all");
 
   const refresh = useCallback(async () => {
     if (!planId || !stepId) return;
@@ -79,9 +137,13 @@ export function useReviewDetail(planId: string, stepId: string): ReviewDetailSta
     void refresh();
   }, [refresh]);
 
-  const files = useMemo(() => review?.evidence.changedFiles ?? [], [review]);
-  const selectedFile =
-    files.length > 0 ? (files[Math.min(selectedIndex, files.length - 1)] ?? null) : null;
+  const allFiles = useMemo(() => review?.evidence.changedFiles ?? [], [review]);
+
+  const statusByPath = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const entry of review?.fileStatuses ?? []) map[entry.filePath] = entry.status;
+    return map;
+  }, [review]);
 
   const reviewedPaths = useMemo(() => {
     const set = new Set<string>();
@@ -90,6 +152,14 @@ export function useReviewDetail(planId: string, stepId: string): ReviewDetailSta
     }
     return set;
   }, [review]);
+
+  const files = useMemo(
+    () => filterReviewFiles(allFiles, filter, reviewedPaths, statusByPath),
+    [allFiles, filter, reviewedPaths, statusByPath],
+  );
+
+  const selectedFile =
+    files.length > 0 ? (files[Math.min(selectedIndex, files.length - 1)] ?? null) : null;
 
   const requestFullDiff = useCallback(
     (path: string) => {
@@ -135,26 +205,32 @@ export function useReviewDetail(planId: string, stepId: string): ReviewDetailSta
     [planId, stepId, refresh],
   );
 
-  const { requiredChecks, advisoryChecks } = useMemo(() => {
-    const results = review?.evidence.trustedCheckResults ?? [];
-    const defByCheckId = new Map(checkDefs.map((def) => [def.checkId, def]));
-    const required: Array<{ checkId: string; label: string; state: string }> = [];
-    const advisory: Array<{ checkId: string; label: string; state: string }> = [];
-    for (const result of results) {
-      const def = defByCheckId.get(result.checkId);
-      const label = def?.checkId ?? result.checkId;
-      const entry = { checkId: result.checkId, label, state: result.status };
-      if (def?.required === false) advisory.push(entry);
-      else required.push(entry);
-    }
-    return { requiredChecks: required, advisoryChecks: advisory };
-  }, [review, checkDefs]);
+  const { requiredChecks, advisoryChecks } = useMemo(
+    () =>
+      classifyChecks(
+        review?.requiredCheckIds ?? [],
+        review?.evidence.trustedCheckResults ?? [],
+        checkDefs,
+      ),
+    [review, checkDefs],
+  );
+
+  // Changing the filter changes what index 0 means, so selection restarts at
+  // the top of the new list rather than pointing at an unrelated file.
+  const applyFilter = useCallback((next: ReviewFileFilter) => {
+    setFilter(next);
+    setSelectedIndex(0);
+  }, []);
 
   return {
     review,
     loading,
     error,
     files,
+    allFiles,
+    statusByPath,
+    filter,
+    setFilter: applyFilter,
     selectedIndex,
     selectedFile,
     diffByFile,

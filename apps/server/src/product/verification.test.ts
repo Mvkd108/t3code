@@ -439,3 +439,111 @@ it.live("a reviewed marker resets when the patch changes", () =>
     }),
   ),
 );
+
+/**
+ * The review surface and the acceptance gate must never disagree. A surface
+ * that offers acceptance the gate would refuse is the product lying about
+ * verified state, so both are computed from one reason set.
+ */
+const assertSurfaceAgreesWithGate = (verification: Verification["Service"]) =>
+  Effect.gen(function* () {
+    const detail = yield* verification.reviewDetail("plan-verify-1", "impl-0");
+    const gate = yield* verification.canAccept({
+      runId: "plan-verify-1",
+      stepId: "impl-0",
+      now: NOW,
+    });
+    assert.deepEqual(
+      [...detail.mergeReadiness.reasons],
+      [...gate.reasons],
+      "the review surface and the acceptance gate must give the same reasons",
+    );
+    assert.equal(detail.mergeReadiness.ready, gate.allowed);
+    return detail;
+  });
+
+it.live("the review surface never reports merge-ready while the gate would refuse", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { worktree, dbPath } = yield* Effect.promise(async () => {
+        const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "verify-agree-"));
+        const dir = NodePath.join(root, "repo");
+        NodeFS.mkdirSync(dir, { recursive: true });
+        initRepo(dir);
+        NodeFS.writeFileSync(NodePath.join(dir, "README.md"), "v1\nchange\n", "utf8");
+        return { worktree: dir, dbPath: NodePath.join(root, "state.sqlite") };
+      });
+
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          const verification = yield* Verification;
+          yield* store.saveCheckDefinition(gitStatusCheck(worktree), NOW);
+          yield* seedRun(store, worktree);
+          yield* verification.verifyRun({ runId: "plan-verify-1", stepId: "impl-0", now: NOW });
+
+          // Current evidence, required check passed → ready on both surfaces.
+          let detail = yield* assertSurfaceAgreesWithGate(verification);
+          assert.equal(detail.mergeReadiness.ready, true);
+          assert.deepEqual([...detail.requiredCheckIds], ["git-status"]);
+
+          // A later edit makes the evidence stale. The review surface must say
+          // so rather than offering an acceptance the gate would refuse.
+          NodeFS.writeFileSync(NodePath.join(worktree, "README.md"), "v1\nchange\nmore\n", "utf8");
+          detail = yield* assertSurfaceAgreesWithGate(verification);
+          assert.equal(detail.mergeReadiness.ready, false);
+          assert.equal(
+            detail.mergeReadiness.reasons.some((reason) => reason.includes("stale")),
+            true,
+          );
+        }),
+        layer(dbPath),
+      );
+    }),
+  ),
+);
+
+it.live("a required check that never ran blocks the review surface, not just a failed one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { worktree, dbPath } = yield* Effect.promise(async () => {
+        const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "verify-missing-"));
+        const dir = NodePath.join(root, "repo");
+        NodeFS.mkdirSync(dir, { recursive: true });
+        initRepo(dir);
+        NodeFS.writeFileSync(NodePath.join(dir, "README.md"), "v1\nchange\n", "utf8");
+        return { worktree: dir, dbPath: NodePath.join(root, "state.sqlite") };
+      });
+
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          const verification = yield* Verification;
+          // `never-ran` is required by the step but has no host-owned
+          // definition, so verification produces no result for it.
+          yield* store.saveCheckDefinition(gitStatusCheck(worktree), NOW);
+          yield* seedRun(store, worktree, ["git-status", "never-ran"]);
+          const evidence = yield* verification.verifyRun({
+            runId: "plan-verify-1",
+            stepId: "impl-0",
+            now: NOW,
+          });
+          assert.equal(
+            evidence.trustedCheckResults.some((result) => result.status === "failed"),
+            false,
+            "no check result is marked failed; the requirement is simply unmet",
+          );
+
+          const detail = yield* assertSurfaceAgreesWithGate(verification);
+          assert.equal(detail.mergeReadiness.ready, false);
+          assert.equal(
+            detail.mergeReadiness.reasons.some((reason) => reason.includes("never-ran")),
+            true,
+          );
+          assert.deepEqual([...detail.requiredCheckIds], ["git-status", "never-ran"]);
+        }),
+        layer(dbPath),
+      );
+    }),
+  ),
+);

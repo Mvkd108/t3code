@@ -495,6 +495,13 @@ export interface MergeReadinessWire {
 export interface ReviewDetailWire {
   readonly evidence: VerificationEvidenceWire;
   readonly reviewedFiles: ReadonlyArray<ReviewedFileWire>;
+  /** The step's required trusted-check contract; everything else is advisory. */
+  readonly requiredCheckIds: ReadonlyArray<string>;
+  /** Current working-tree status per recorded changed file; `gone` if removed. */
+  readonly fileStatuses: ReadonlyArray<{
+    readonly filePath: string;
+    readonly status: string;
+  }>;
   readonly mergeReadiness: MergeReadinessWire;
 }
 

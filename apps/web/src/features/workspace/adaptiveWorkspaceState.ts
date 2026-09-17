@@ -48,6 +48,8 @@ export interface AdaptiveWorkspaceState {
   readonly overview: ProjectOverviewWire | null;
   readonly runs: ProjectOverviewWire["runs"];
   readonly selectedRunKey: SelectedRunKey | null;
+  readonly selectedRun: ProjectOverviewWire["runs"][number] | null;
+  readonly runDetail: RunSummaryWire | null;
   readonly overrides: OperatorOverrides;
   readonly busyActions: ReadonlySet<string>;
   readonly error: string | null;
@@ -457,6 +459,11 @@ export function useAdaptiveWorkspace(): AdaptiveWorkspaceState {
   );
 
   const runs = overview?.runs ?? [];
+  const selectedRun =
+    runs.find(
+      (candidate) =>
+        candidate.planId === selectedRunKey?.planId && candidate.stepId === selectedRunKey?.stepId,
+    ) ?? null;
 
   return {
     facts,
@@ -465,6 +472,8 @@ export function useAdaptiveWorkspace(): AdaptiveWorkspaceState {
     overview,
     runs,
     selectedRunKey,
+    selectedRun,
+    runDetail,
     overrides,
     busyActions: pending,
     error,
