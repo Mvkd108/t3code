@@ -283,13 +283,19 @@ export function WorkspacePage() {
     }
   };
 
+  // The run the operator selected on the workspace surface is the one they are
+  // reviewing. `refreshRuns` only follows running and blocked runs, so without
+  // this the Verify tab could never show a completed or failed run — the only
+  // runs there is anything to review.
+  const reviewRun = adaptive.runDetail ?? runDetail;
+
   const accept = async (accepted: boolean) => {
-    if (!runDetail) return;
+    if (!reviewRun) return;
     setBusy(true);
     try {
       await productApi.saveAcceptance({
-        runId: runDetail.run.planId,
-        stepId: runDetail.run.stepId,
+        runId: reviewRun.run.planId,
+        stepId: reviewRun.run.stepId,
         accepted,
         decidedBy: "operator",
         note: accepted ? "accepted from the workspace" : "rejected from the workspace",
@@ -751,13 +757,14 @@ export function WorkspacePage() {
 
         {tab === "verify" ? (
           <section aria-label="Verify workspace">
-            {runDetail ? (
+            {reviewRun ? (
               <ReviewSection
-                runDetail={runDetail}
+                key={`${reviewRun.run.planId}/${reviewRun.run.stepId}`}
+                runDetail={reviewRun}
                 accepted={adaptive.selectedRun?.accepted}
                 decidedAt={adaptive.selectedRun?.decidedAt}
                 busy={busy}
-                onVerify={() => void verify(runDetail.run.planId, runDetail.run.stepId)}
+                onVerify={() => void verify(reviewRun.run.planId, reviewRun.run.stepId)}
                 onAccept={(accepted) => void accept(accepted)}
               />
             ) : (

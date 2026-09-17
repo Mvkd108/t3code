@@ -215,6 +215,14 @@ export function useReviewDetail(planId: string, stepId: string): ReviewDetailSta
     [review, checkDefs],
   );
 
+  // The selected file's diff is fetched on demand, including the one selected
+  // for the operator when the review loads or the filter changes. Without this
+  // the first file sits on "Loading diff…" until it is clicked, because only an
+  // explicit selection used to request content.
+  useEffect(() => {
+    if (selectedFile) requestFullDiff(selectedFile);
+  }, [selectedFile, requestFullDiff]);
+
   // Changing the filter changes what index 0 means, so selection restarts at
   // the top of the new list rather than pointing at an unrelated file.
   const applyFilter = useCallback((next: ReviewFileFilter) => {

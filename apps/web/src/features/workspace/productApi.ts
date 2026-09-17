@@ -12,6 +12,14 @@ export interface ProductApiFailure {
   readonly message: string;
 }
 
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     ...init,
@@ -21,18 +29,33 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       ...(init.headers ?? {}),
     },
   });
-  const body = (await response.json().catch(() => null)) as
-    | (T & { readonly message?: string | undefined; readonly code?: string | undefined })
-    | { readonly message?: string | undefined; readonly code?: string | undefined }
-    | null;
-  if (!response.ok || body === null) {
+  const text = await response.text();
+  const body = text.length > 0 ? parseJson(text) : null;
+
+  if (!response.ok) {
     const failure: ProductApiFailure = {
       status: response.status,
+      ...(typeof (body as { readonly code?: unknown } | null)?.code === "string"
+        ? { kind: (body as { readonly code: string }).code }
+        : {}),
       message:
-        (body as { readonly message?: string | undefined } | null)?.message ??
+        (typeof (body as { readonly message?: unknown } | null)?.message === "string"
+          ? (body as { readonly message: string }).message
+          : undefined) ??
+        (typeof (body as { readonly reason?: unknown } | null)?.reason === "string"
+          ? (body as { readonly reason: string }).reason
+          : undefined) ??
         `request failed with status ${response.status}`,
     };
     throw failure;
+  }
+
+  // A successful endpoint that returns nothing (approval, acceptance, cancel,
+  // recovery, reviewed markers) sends an empty body. Treating that as a failure
+  // made every one of those calls throw after succeeding, so the follow-up
+  // refresh never ran and the operator was shown an error for work that landed.
+  if (body === null) {
+    return undefined as T;
   }
   return body as T;
 }
