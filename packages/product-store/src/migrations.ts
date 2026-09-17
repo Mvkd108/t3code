@@ -11,6 +11,8 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as Migrator from "effect/unstable/sql/Migrator";
 
+import { ProductStoreError } from "./errors.ts";
+
 export const REVIEW_MIGRATION_TABLE = "review_migrations";
 
 const createReviewStoreTables = Effect.gen(function* () {
@@ -274,19 +276,56 @@ export const runProductStoreMigrations = Effect.fn(function* () {
   `;
   });
 
+  const migrations = {
+    "1_CreateReviewStore": createReviewStoreTables,
+    "2_CreateReviewRuns": createReviewRunTables,
+    "3_CreateCoordinatorTables": createCoordinatorTables,
+    "4_AddReviewPlanObjective": addReviewPlanObjective,
+    "5_AddReviewPlanPipelineState": addReviewPlanPipelineState,
+    "6_CreateReviewFrameworks": createReviewFrameworks,
+    "7_AddCoordinatorSessionId": addCoordinatorSessionId,
+    "8_AddCoordinatorPendingRequestIds": addCoordinatorPendingRequestIds,
+    "9_CreateReviewArchivedWorktrees": createReviewArchivedWorktrees,
+    "10_CreateReviewReviewedFiles": createReviewReviewedFiles,
+  };
+
   yield* Migrator.make({})({
-    loader: Migrator.fromRecord({
-      "1_CreateReviewStore": createReviewStoreTables,
-      "2_CreateReviewRuns": createReviewRunTables,
-      "3_CreateCoordinatorTables": createCoordinatorTables,
-      "4_AddReviewPlanObjective": addReviewPlanObjective,
-      "5_AddReviewPlanPipelineState": addReviewPlanPipelineState,
-      "6_CreateReviewFrameworks": createReviewFrameworks,
-      "7_AddCoordinatorSessionId": addCoordinatorSessionId,
-      "8_AddCoordinatorPendingRequestIds": addCoordinatorPendingRequestIds,
-      "9_CreateReviewArchivedWorktrees": createReviewArchivedWorktrees,
-      "10_CreateReviewReviewedFiles": createReviewReviewedFiles,
-    }),
+    loader: Migrator.fromRecord(migrations),
     table: REVIEW_MIGRATION_TABLE,
   });
+
+  yield* refuseNewerSchema(Object.keys(migrations).length);
+});
+
+/**
+ * A database written by a newer build is refused rather than used.
+ *
+ * The migrator only applies migrations it is missing, so an older build opening
+ * a newer database would silently read and write a schema it does not
+ * understand. Failing closed here keeps a downgrade from corrupting durable
+ * product state — plans, approvals, evidence, reviewed markers, and acceptance
+ * history.
+ */
+const refuseNewerSchema = Effect.fn("productStore.refuseNewerSchema")(function* (
+  highestKnownMigration: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{
+    readonly migration_id: number;
+    readonly name: string;
+  }>`SELECT migration_id, name FROM ${sql(REVIEW_MIGRATION_TABLE)}
+     WHERE migration_id > ${highestKnownMigration}
+     ORDER BY migration_id`;
+
+  if (rows.length === 0) return;
+
+  const unknown = rows.map((row) => `${row.migration_id}_${row.name}`).join(", ");
+  return yield* Effect.fail(
+    new ProductStoreError({
+      operation: "ProductStore.migrate",
+      detail:
+        `the product database was written by a newer build (schema ${rows.at(-1)?.migration_id} ` +
+        `> ${highestKnownMigration}) and will not be opened: ${unknown}`,
+    }),
+  );
 });
