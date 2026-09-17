@@ -68,6 +68,31 @@ const failInternal = (operation: string, cause: unknown) =>
     Effect.andThen(() => Effect.fail(internal(operation))),
   );
 
+/**
+ * Verification failures the operator caused, mapped to the right status.
+ *
+ * A path the client asked for that is not in the verified change set — a
+ * traversal attempt, an absolute path, or simply a file that did not change —
+ * is a refused request, not a server fault. Reporting it as an internal error
+ * hid the reason from the operator and made ordinary refusals look like
+ * crashes. `unknown-run` is a 404 for the same reason.
+ */
+const failVerification = (
+  operation: string,
+  cause: unknown,
+): Effect.Effect<never, ProductHttpFailure> => {
+  if (typeof cause === "object" && cause !== null && "kind" in cause) {
+    const failure = cause as { readonly kind: unknown; readonly detail?: unknown };
+    if (failure.kind === "unknown-run") {
+      return Effect.fail(notFound("run"));
+    }
+    if (failure.kind === "check-failed" && typeof failure.detail === "string") {
+      return Effect.fail(validation(failure.detail));
+    }
+  }
+  return failInternal(operation, cause);
+};
+
 const failDispatch = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
   if (typeof error === "object" && error !== null && "kind" in error) {
     const kind = (error as { kind: unknown }).kind;
@@ -668,7 +693,7 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
           return yield* verification
             .reviewDetail(args.params.planId, args.params.stepId)
-            .pipe(Effect.catch((cause) => failInternal("product.reviewDetail", cause)));
+            .pipe(Effect.catch((cause) => failVerification("product.reviewDetail", cause)));
         }),
       )
       .handle(
@@ -678,7 +703,7 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
           return yield* verification
             .perFileDiff(args.params.planId, args.params.stepId, args.payload.path)
-            .pipe(Effect.catch((cause) => failInternal("product.perFileDiff", cause)));
+            .pipe(Effect.catch((cause) => failVerification("product.perFileDiff", cause)));
         }),
       )
       .handle(
@@ -695,7 +720,7 @@ export const productHttpApiLayer = HttpApiBuilder.group(
               args.payload.reviewed,
               now,
             )
-            .pipe(Effect.catch((cause) => failInternal("product.setFileReviewed", cause)));
+            .pipe(Effect.catch((cause) => failVerification("product.setFileReviewed", cause)));
         }),
       )
       .handle(

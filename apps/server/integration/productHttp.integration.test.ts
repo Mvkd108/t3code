@@ -502,6 +502,27 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
         );
         assert.equal(archiveMissing.status, 404);
 
+        // Review-surface refusals are the caller's fault, not the server's: an
+        // unknown run is a 404, and a diff path the client invented is a 400
+        // that names the problem. Reporting these as 500s hid the reason from
+        // the operator and made ordinary refusals look like crashes.
+        const reviewMissingRun = yield* HttpClient.get(
+          `${baseUrl}/api/product/runs/not-a-plan/not-a-step/review`,
+        );
+        assert.equal(reviewMissingRun.status, 404);
+
+        const diffMissingRun = yield* jsonPost(
+          `${baseUrl}/api/product/runs/not-a-plan/not-a-step/diff`,
+          { path: "calc.py" },
+        );
+        assert.equal(diffMissingRun.status, 404);
+
+        const reviewedMissingRun = yield* jsonPost(
+          `${baseUrl}/api/product/runs/not-a-plan/not-a-step/files/reviewed`,
+          { path: "calc.py", reviewed: true },
+        );
+        assert.equal(reviewedMissingRun.status, 404);
+
         // Framework plan build: a draft plan resolved against the server
         // catalogue with a fingerprint; a missing model is refused, never
         // silently substituted.

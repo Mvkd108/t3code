@@ -72,7 +72,10 @@ const REFRESH_MS = 4000;
 export function useAdaptiveWorkspace(): AdaptiveWorkspaceState {
   const [providers, setProviders] = useState<ReadonlyArray<ProviderWire>>([]);
   const [projects, setProjects] = useState<ReadonlyArray<ProjectInfoWire>>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState("project-1");
+  // No project is selected until the catalogue names one. A placeholder id here
+  // makes the surface poll an overview that cannot exist, so every refresh 404s
+  // while the operator is shown nothing.
+  const [selectedProjectId, setSelectedProjectId] = useState("");
   const [overview, setOverview] = useState<ProjectOverviewWire | null>(null);
   const [selectedRunKey, setSelectedRunKey] = useState<SelectedRunKey | null>(null);
   const [runDetail, setRunDetail] = useState<RunSummaryWire | null>(null);
@@ -98,6 +101,7 @@ export function useAdaptiveWorkspace(): AdaptiveWorkspaceState {
   }, []);
 
   const refreshOverview = useCallback(async (projectId: string) => {
+    if (!projectId) return null;
     try {
       const next = await productApi.projectOverview(projectId);
       setOverview((current) => (current?.projectId === next.projectId ? next : next));
@@ -137,6 +141,10 @@ export function useAdaptiveWorkspace(): AdaptiveWorkspaceState {
 
   // Load the overview for the selected project, then select a sensible run.
   useEffect(() => {
+    if (!selectedProjectId) {
+      setOverview(null);
+      return;
+    }
     void refreshOverview(selectedProjectId);
   }, [selectedProjectId, refreshOverview]);
 
@@ -168,6 +176,7 @@ export function useAdaptiveWorkspace(): AdaptiveWorkspaceState {
   // Periodic refresh keeps the surface live as the event consumer and
   // scheduler advance runs in the background.
   useEffect(() => {
+    if (!selectedProjectId) return;
     const timer = window.setInterval(() => {
       void refreshOverview(selectedProjectId).then((next) => {
         if (!next) return;
@@ -197,7 +206,14 @@ export function useAdaptiveWorkspace(): AdaptiveWorkspaceState {
     });
   }, []);
 
-  const taskLabel = useMemo(() => overview?.runs[0]?.planId ?? "", [overview]);
+  // The identity frame must describe the run the operator selected. Reading
+  // the first run in the overview made the header and the plan block name a
+  // different run than the evidence below them, which is exactly the kind of
+  // mismatch the safety frame exists to prevent.
+  const taskLabel = useMemo(
+    () => runDetail?.run.planId ?? selectedRunKey?.planId ?? "",
+    [runDetail, selectedRunKey],
+  );
   const providerLabel = useMemo(() => {
     const instanceId = runDetail?.run.providerInstanceId ?? "";
     return providers.find((provider) => provider.instanceId === instanceId)?.displayName ?? "";

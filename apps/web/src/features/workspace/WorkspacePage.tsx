@@ -42,24 +42,17 @@ import {
 import { useAdaptiveWorkspace } from "./adaptiveWorkspaceState";
 import { ReviewDetailPanel } from "./reviewDetailPanel";
 import { useReviewDetail } from "./reviewDetailState";
-import {
-  DraftPlanWire,
-  PipelinePanel,
-  PlanPreview,
-  ProjectsPanel,
-  RunPanel,
-} from "./workspacePanels";
+import { PipelinePanel, PlanPreview, ProjectsPanel, RunPanel } from "./workspacePanels";
+// `DraftPlanWire` is a type. Importing or re-exporting it in a value position
+// compiles but throws at runtime in the browser, because the emitted module has
+// no such export — which is what kept this route from ever loading.
+import type { DraftPlanWire } from "./workspacePanels";
 
-export {
-  DraftPlanWire,
-  PipelinePanel,
-  PlanPreview,
-  ProjectsPanel,
-  RunPanel,
-} from "./workspacePanels";
+export { PipelinePanel, PlanPreview, ProjectsPanel, RunPanel } from "./workspacePanels";
 export { ReviewDetailPanel } from "./reviewDetailPanel";
 export type { ReviewDetailPanelProps } from "./reviewDetailPanel";
 export type {
+  DraftPlanWire,
   PlanPreviewProps,
   PipelinePanelProps,
   ProjectsPanelProps,
