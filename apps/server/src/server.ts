@@ -134,6 +134,7 @@ import {
 } from "./serverRuntimeState.ts";
 import { orchestrationHttpApiLayer } from "./orchestration/http.ts";
 import { productHttpApiLayer } from "./product/http.ts";
+import { refuseNonLoopbackBinding } from "./product/loopbackBinding.ts";
 import { VerificationLive } from "./product/verification.ts";
 import { ProjectReviewLive } from "./product/projectReview.ts";
 import { CoordinatorContextSupplierLive } from "./product/coordinatorContext.ts";
@@ -553,6 +554,23 @@ const commandReadinessLayer = HttpRouter.middleware(
   { global: true },
 );
 
+/**
+ * Loopback-only: the review workspace product surface controls plan approvals,
+ * dispatch to coding agents, worktree writes, and final human acceptance. None
+ * of that is safe beyond this machine, so a non-loopback bind stops startup
+ * visibly instead of quietly serving the surface on a reachable interface. The
+ * refusal is scoped to this surface; the rest of the host is untouched.
+ */
+const productSurfaceLoopbackGuard = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const refusal = refuseNonLoopbackBinding(config.host);
+    if (refusal) {
+      return yield* Effect.die(new Error(refusal.reason));
+    }
+  }),
+);
+
 export const makeRoutesLayer = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -564,6 +582,7 @@ export const makeRoutesLayer = Layer.mergeAll(
       Layer.provide(environmentAuthenticatedAuthLayer),
     ),
     HttpApiBuilder.layer(ProductHttpApi).pipe(
+      Layer.provide(productSurfaceLoopbackGuard),
       Layer.provide(productHttpApiLayer),
       Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
       Layer.provide(
