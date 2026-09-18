@@ -186,6 +186,88 @@ export function changedFileIdentity(
   return patch.pipe(Effect.map((content) => ({ path, status, patchHash: sha256Hex(content) })));
 }
 
+/**
+ * Patch hashes for a whole change set in one `git diff HEAD`.
+ *
+ * `changedFileIdentity` spawns a git process per file, which is the dominant
+ * cost of capturing evidence: a five-hundred-file change meant five hundred
+ * process spawns. `git diff HEAD` emits exactly the concatenation of the
+ * per-file patches, so splitting its output yields byte-identical patch text
+ * and therefore identical hashes — existing reviewed markers stay valid.
+ *
+ * Any file whose section cannot be identified in the combined output (an
+ * unusual path that git quotes, a rename) falls back to its own `git diff`, so
+ * correctness never depends on the parsing shortcut.
+ */
+export function changedFileIdentities(
+  cwd: string,
+  tracked: ReadonlyArray<string>,
+  untracked: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyArray<ChangedFileIdentity>, GitEvidenceError> {
+  const untrackedIdentities = Effect.forEach(
+    untracked,
+    (path) => changedFileIdentity(cwd, path, "??", true),
+    { concurrency: "unbounded" },
+  );
+
+  if (tracked.length === 0) {
+    return untrackedIdentities;
+  }
+
+  return git(cwd, ["diff", "HEAD"]).pipe(
+    Effect.flatMap((combined) => {
+      const sections = splitCombinedDiff(combined);
+      const resolved: Array<ChangedFileIdentity> = [];
+      const unresolved: Array<string> = [];
+      for (const path of tracked) {
+        const section = sections.get(path);
+        if (section === undefined) {
+          unresolved.push(path);
+          continue;
+        }
+        resolved.push({ path, status: "M", patchHash: sha256Hex(section) });
+      }
+      return Effect.forEach(unresolved, (path) => changedFileIdentity(cwd, path, "M", false), {
+        concurrency: "unbounded",
+      }).pipe(Effect.map((extra) => [...resolved, ...extra]));
+    }),
+    // A combined diff that cannot be produced is not a reason to lose evidence;
+    // fall back to the per-file path.
+    Effect.catch(() =>
+      Effect.forEach(tracked, (path) => changedFileIdentity(cwd, path, "M", false), {
+        concurrency: "unbounded",
+      }),
+    ),
+    Effect.flatMap((trackedIdentities) =>
+      untrackedIdentities.pipe(
+        Effect.map((rest) => [...trackedIdentities, ...rest] as ReadonlyArray<ChangedFileIdentity>),
+      ),
+    ),
+  );
+}
+
+/**
+ * Splits `git diff HEAD` output into per-file patches, keyed by path. Only
+ * sections whose header names the same path on both sides are keyed; anything
+ * else is left for the caller to resolve individually.
+ */
+function splitCombinedDiff(combined: string): ReadonlyMap<string, string> {
+  const sections = new Map<string, string>();
+  if (combined.length === 0) return sections;
+
+  const parts = combined.split(/^(?=diff --git )/mu).filter((part) => part.length > 0);
+  for (const part of parts) {
+    // Each part starts with its own header line, so the first multiline match
+    // is that header.
+    const match = /^diff --git a\/(.+?) b\/(.+?)\r?$/mu.exec(part);
+    if (!match) continue;
+    const [, before, after] = match;
+    if (before === undefined || after === undefined || before !== after) continue;
+    sections.set(after, part);
+  }
+  return sections;
+}
+
 function readWorkingTreeFile(cwd: string, path: string): Effect.Effect<string, never> {
   return Effect.try(() => NodeFS.readFileSync(`${cwd}/${path}`, "utf8")).pipe(
     Effect.catch(() => Effect.succeed("")),

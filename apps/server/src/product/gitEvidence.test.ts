@@ -18,9 +18,13 @@ import * as Effect from "effect/Effect";
 
 import {
   aheadBehind,
+  changedFileIdentities,
+  changedFileIdentity,
   currentBranch,
   dirtySummary,
   headShort,
+  trackedChangedFiles,
+  untrackedFiles,
   worktreeList,
 } from "./gitEvidence.ts";
 
@@ -107,6 +111,61 @@ it.live("currentBranch, headShort, dirtySummary, and aheadBehind report live git
       const counts = yield* aheadBehind(root);
       assert.equal(counts.ahead, 0);
       assert.equal(counts.behind, 0);
+    }),
+  ),
+);
+
+/**
+ * Evidence capture batches the whole change set into one `git diff HEAD`, while
+ * a single reviewed marker is still hashed on its own. Those two paths must
+ * agree exactly: if they drifted, every reviewed marker would be reset the
+ * moment the run was re-verified, and the operator would re-review work they
+ * had already accepted.
+ */
+it.live("batched and per-file patch hashes agree for the same change set", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const root = yield* Effect.sync(() => {
+        const dir = makeTempRepo();
+        const ident = ["-c", "user.email=test@example.com", "-c", "user.name=test"];
+        // A mix of shapes: plain edit, nested path, a file with spaces, and an
+        // untracked addition.
+        NodeFS.mkdirSync(NodePath.join(dir, "pkg", "deep"), { recursive: true });
+        for (const name of ["calc.py", "pkg/deep/util.py", "spaced name.txt"]) {
+          NodeFS.writeFileSync(NodePath.join(dir, name), "original\n", "utf8");
+        }
+        runGit(dir, ["add", "."]);
+        runGit(dir, [...ident, "commit", "-q", "-m", "seed"]);
+        for (const name of ["calc.py", "pkg/deep/util.py", "spaced name.txt"]) {
+          NodeFS.writeFileSync(NodePath.join(dir, name), "original\nchanged\n", "utf8");
+        }
+        NodeFS.writeFileSync(NodePath.join(dir, "fresh.py"), "print('new')\n", "utf8");
+        return dir;
+      });
+
+      const tracked = yield* trackedChangedFiles(root);
+      const untracked = yield* untrackedFiles(root);
+      assert.equal(tracked.length, 3, "three tracked edits");
+      assert.equal(untracked.length, 1, "one untracked addition");
+
+      const batched = yield* changedFileIdentities(root, tracked, untracked);
+      const individually = yield* Effect.forEach(
+        [
+          ...tracked.map((path) => ({ path, status: "M", untracked: false })),
+          ...untracked.map((path) => ({ path, status: "??", untracked: true })),
+        ],
+        (entry) => changedFileIdentity(root, entry.path, entry.status, entry.untracked),
+      );
+
+      const sortByPath = <A extends { readonly path: string }>(entries: ReadonlyArray<A>) =>
+        [...entries].sort((left, right) => left.path.localeCompare(right.path));
+
+      assert.deepEqual(sortByPath(batched), sortByPath(individually));
+      assert.equal(batched.length, 4);
+      assert.equal(
+        batched.every((entry) => entry.patchHash.length === 64),
+        true,
+      );
     }),
   ),
 );

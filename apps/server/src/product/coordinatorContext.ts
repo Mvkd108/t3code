@@ -31,14 +31,12 @@ const makeCoordinatorContextSupplier = Effect.gen(function* () {
   return CoordinatorContextSupplier.of({
     supply: (input) =>
       Effect.gen(function* () {
-        const project = yield* harness
-          .getProject(input.projectId)
-          .pipe(
-            Effect.mapError((cause): CoordinatorError => ({
-              kind: "context-failed",
-              detail: cause.kind,
-            })),
-          );
+        const project = yield* harness.getProject(input.projectId).pipe(
+          Effect.mapError((cause): CoordinatorError => ({
+            kind: "context-failed",
+            detail: cause.kind,
+          })),
+        );
         if (Option.isNone(project)) {
           return yield* Effect.fail(contextError(`unknown project ${input.projectId}`));
         }
@@ -51,34 +49,28 @@ const makeCoordinatorContextSupplier = Effect.gen(function* () {
             Effect.succeed(`git unavailable: ${cause.detail}`),
           ),
         );
-        const checks = yield* store
-          .listCheckDefinitions()
-          .pipe(
-            Effect.mapError((cause): CoordinatorError => ({
-              kind: "context-failed",
-              detail: cause.message,
-            })),
-          );
+        const checks = yield* store.listCheckDefinitions().pipe(
+          Effect.mapError((cause): CoordinatorError => ({
+            kind: "context-failed",
+            detail: cause.message,
+          })),
+        );
         const checkLines = checks.map((check) => ({
           checkId: check.checkId,
           required: check.required,
         }));
-        const plans = yield* store
-          .listPlanSummaries()
-          .pipe(
-            Effect.mapError((cause): CoordinatorError => ({
-              kind: "context-failed",
-              detail: cause.message,
-            })),
-          );
-        const runs = yield* store
-          .listRunSummaries()
-          .pipe(
-            Effect.mapError((cause): CoordinatorError => ({
-              kind: "context-failed",
-              detail: cause.message,
-            })),
-          );
+        const plans = yield* store.listPlanSummaries().pipe(
+          Effect.mapError((cause): CoordinatorError => ({
+            kind: "context-failed",
+            detail: cause.message,
+          })),
+        );
+        const runs = yield* store.listRunSummaries().pipe(
+          Effect.mapError((cause): CoordinatorError => ({
+            kind: "context-failed",
+            detail: cause.message,
+          })),
+        );
         const catalogue = yield* harness.discoverProviders.pipe(
           Effect.mapError((cause): CoordinatorError => ({
             kind: "context-failed",

@@ -28,6 +28,7 @@ import type { ProductRunRecord, ProductStoreFailure } from "@review-workspace-ne
 import { ProductStore } from "@review-workspace-next/product-store";
 
 import {
+  changedFileIdentities,
   changedFileIdentity,
   conflictedPaths,
   currentHead,
@@ -138,16 +139,10 @@ const makeVerification = Effect.gen(function* () {
     const tracked = yield* trackedChangedFiles(worktreePath).pipe(Effect.mapError(gitError));
     const untracked = yield* untrackedFiles(worktreePath).pipe(Effect.mapError(gitError));
     const conflicts = yield* conflictedPaths(worktreePath).pipe(Effect.mapError(gitError));
-    const identities = yield* Effect.forEach(
-      [
-        ...tracked.map((path) => ({ path, status: "M", untracked: false })),
-        ...untracked.map((path) => ({ path, status: "??", untracked: true })),
-      ],
-      (entry) =>
-        changedFileIdentity(worktreePath, entry.path, entry.status, entry.untracked).pipe(
-          Effect.mapError(gitError),
-        ),
-      { concurrency: "unbounded" },
+    // One `git diff HEAD` for the whole change set instead of a process per
+    // file; a five-hundred-file change used to mean five hundred spawns.
+    const identities = yield* changedFileIdentities(worktreePath, tracked, untracked).pipe(
+      Effect.mapError(gitError),
     );
     const fingerprint = computeDiffFingerprint({
       baseRef,

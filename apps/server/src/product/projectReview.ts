@@ -10,6 +10,9 @@
  * overwrites a worktree.
  */
 
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeOS from "node:os";
+
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
@@ -20,13 +23,14 @@ import {
   computePlanFingerprint,
   canonicalPath,
 } from "@review-workspace-next/product-domain";
-import type { ProductStoreFailure } from "@review-workspace-next/product-store";
+import type { StructuredPlan } from "@review-workspace-next/product-domain";
+import type { ProductRunRecord, ProductStoreFailure } from "@review-workspace-next/product-store";
 import { ProductStore } from "@review-workspace-next/product-store";
 import { Harness } from "@review-workspace-next/harness";
 
 import {
   aheadBehind,
-  changedFileIdentity,
+  changedFileIdentities,
   currentBranch,
   dirtySummary,
   GitEvidenceError,
@@ -117,6 +121,14 @@ export class ProjectReview extends Context.Service<ProjectReview, ProjectReviewS
   "t3/product/projectReview",
 ) {}
 
+/**
+ * How many worktrees are inspected at once. Each one spawns several git
+ * processes, so this stays bounded: the work is process-spawn bound rather than
+ * CPU bound, but letting a large project launch a hundred processes at once
+ * makes the machine slower, not faster.
+ */
+const WORKTREE_SCAN_CONCURRENCY = Math.min(16, Math.max(4, NodeOS.cpus().length));
+
 const gitError = (cause: GitEvidenceError): ProjectReviewError => ({
   kind: "git-failed",
   detail: cause.detail,
@@ -149,19 +161,18 @@ const makeProjectReview = Effect.gen(function* () {
   const worktreeFingerprint = Effect.fn("projectReview.worktreeFingerprint")(function* (
     worktreePath: string,
   ) {
-    const baseRef = yield* headShort(worktreePath).pipe(Effect.mapError(gitError));
-    const tracked = yield* trackedChangedFiles(worktreePath).pipe(Effect.mapError(gitError));
-    const untracked = yield* untrackedFiles(worktreePath).pipe(Effect.mapError(gitError));
-    const identities = yield* Effect.forEach(
+    // Independent reads; running them in sequence spent three serial process
+    // spawns where one round trip does.
+    const [baseRef, tracked, untracked] = yield* Effect.all(
       [
-        ...tracked.map((path) => ({ path, status: "M", untracked: false })),
-        ...untracked.map((path) => ({ path, status: "??", untracked: true })),
+        headShort(worktreePath).pipe(Effect.mapError(gitError)),
+        trackedChangedFiles(worktreePath).pipe(Effect.mapError(gitError)),
+        untrackedFiles(worktreePath).pipe(Effect.mapError(gitError)),
       ],
-      (entry) =>
-        changedFileIdentity(worktreePath, entry.path, entry.status, entry.untracked).pipe(
-          Effect.mapError(gitError),
-        ),
       { concurrency: "unbounded" },
+    );
+    const identities = yield* changedFileIdentities(worktreePath, tracked, untracked).pipe(
+      Effect.mapError(gitError),
     );
     return computeDiffFingerprint({ baseRef, currentRef: "working-tree", files: identities });
   });
@@ -178,46 +189,89 @@ const makeProjectReview = Effect.gen(function* () {
       archived.map((entry) => [canonicalPath(entry.worktreePath), entry]),
     );
 
-    const worktrees: Array<WorktreeState> = [];
-    for (const entry of worktreeEntries) {
-      const worktreePath = canonicalPath(entry.worktreePath);
-      const [branch, short, dirty, counts] = yield* Effect.all([
-        currentBranch(worktreePath).pipe(Effect.mapError(gitError)),
-        headShort(worktreePath).pipe(Effect.mapError(gitError)),
-        dirtySummary(worktreePath).pipe(Effect.mapError(gitError)),
-        aheadBehind(worktreePath).pipe(Effect.mapError(gitError)),
-      ]);
-      const archiveEntry = archivedByPath.get(worktreePath);
-      worktrees.push({
-        worktreePath,
-        head: entry.head ?? short,
-        branch: branch || entry.branch || "",
-        dirty: dirty.dirty,
-        dirtyCount: dirty.count,
-        ahead: counts.ahead,
-        behind: counts.behind,
-        archived: archiveEntry !== undefined,
-        ...(archiveEntry !== undefined ? { archivedAt: archiveEntry.archivedAt } : {}),
-      });
-    }
+    // Four git processes per worktree, and the workspace re-polls this every few
+    // seconds. Run them concurrently, bounded so a project with many worktrees
+    // cannot spawn a hundred processes at once. Sequentially this took over five
+    // seconds for twenty worktrees — past the warm-workspace budget, and longer
+    // than the poll interval.
+    const worktrees = yield* Effect.forEach(
+      worktreeEntries,
+      (entry) =>
+        Effect.gen(function* () {
+          const worktreePath = canonicalPath(entry.worktreePath);
+          const [branch, short, dirty, counts] = yield* Effect.all(
+            [
+              currentBranch(worktreePath).pipe(Effect.mapError(gitError)),
+              headShort(worktreePath).pipe(Effect.mapError(gitError)),
+              dirtySummary(worktreePath).pipe(Effect.mapError(gitError)),
+              aheadBehind(worktreePath).pipe(Effect.mapError(gitError)),
+            ],
+            { concurrency: "unbounded" },
+          );
+          const archiveEntry = archivedByPath.get(worktreePath);
+          return {
+            worktreePath,
+            head: entry.head ?? short,
+            branch: branch || entry.branch || "",
+            dirty: dirty.dirty,
+            dirtyCount: dirty.count,
+            ahead: counts.ahead,
+            behind: counts.behind,
+            archived: archiveEntry !== undefined,
+            ...(archiveEntry !== undefined ? { archivedAt: archiveEntry.archivedAt } : {}),
+          } satisfies WorktreeState;
+        }),
+      { concurrency: WORKTREE_SCAN_CONCURRENCY },
+    );
 
     const worktreeSet = new Set(worktrees.map((entry) => canonicalPath(entry.worktreePath)));
-    const runs: Array<RunReviewEntry> = [];
-    const attention: Array<AttentionItem> = [];
+
+    // Staleness needs the worktree's current fingerprint, which is the most
+    // expensive read in this service. Several runs commonly share one worktree,
+    // and the fingerprint does not depend on which run is asking, so it is
+    // computed once per worktree per overview and the work is done concurrently
+    // rather than one run at a time.
+    const staleWorktreePaths = new Set<string>();
     const planIds = yield* store.listPlanIds();
+    const planEntries: Array<{
+      readonly planId: string;
+      readonly plan: StructuredPlan;
+      readonly runs: ReadonlyArray<ProductRunRecord>;
+    }> = [];
     for (const planId of planIds) {
       const plan = yield* store.loadPlan(planId);
       if (Option.isNone(plan)) continue;
-      const planApproval = plan.value.approval.state;
       const runsByPlan = yield* store.listRunsByPlan(planId);
+      planEntries.push({ planId, plan: plan.value, runs: runsByPlan });
+      for (const run of runsByPlan) {
+        if (!worktreeSet.has(canonicalPath(run.worktreePath))) continue;
+        if (run.state !== "completed") continue;
+        staleWorktreePaths.add(run.worktreePath);
+      }
+    }
+
+    const fingerprintByWorktree = new Map(
+      yield* Effect.forEach(
+        [...staleWorktreePaths],
+        (worktreePath) =>
+          worktreeFingerprint(worktreePath).pipe(
+            Effect.catch(() => Effect.succeed("")),
+            Effect.map((fingerprint) => [worktreePath, fingerprint] as const),
+          ),
+        { concurrency: WORKTREE_SCAN_CONCURRENCY },
+      ),
+    );
+
+    const runs: Array<RunReviewEntry> = [];
+    const attention: Array<AttentionItem> = [];
+    for (const { planId, plan, runs: runsByPlan } of planEntries) {
+      const planApproval = plan.approval.state;
       for (const run of runsByPlan) {
         if (!worktreeSet.has(canonicalPath(run.worktreePath))) continue;
         const evidence = yield* store.loadEvidenceByRun(run.runId);
         let evidenceStale: boolean | undefined;
         if (run.state === "completed" && evidence.length > 0) {
-          const current = yield* worktreeFingerprint(run.worktreePath).pipe(
-            Effect.catch(() => Effect.succeed("")),
-          );
+          const current = fingerprintByWorktree.get(run.worktreePath) ?? "";
           evidenceStale = current.length > 0 && evidence.at(-1)!.diffFingerprint !== current;
         }
         const acceptance = yield* store.loadAcceptance(run.runId);
@@ -286,7 +340,7 @@ const makeProjectReview = Effect.gen(function* () {
         attention.push({
           kind: "awaiting-approval",
           planId,
-          planFingerprint: computePlanFingerprint(plan.value),
+          planFingerprint: computePlanFingerprint(plan),
         });
       }
     }
