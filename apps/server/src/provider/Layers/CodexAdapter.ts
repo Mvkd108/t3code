@@ -2255,7 +2255,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           providerInstanceId: boundInstanceId,
           cwd: input.cwd ?? process.cwd(),
           binaryPath: codexConfig.binaryPath,
-          launchArgs: resolveCodexLaunchArgs(codexConfig.launchArgs, options?.environment),
+          // Fall back to the process environment the way the provider probe
+          // does. Passing `options?.environment` alone looks up the launch-args
+          // override inside a curated environment that does not carry it, so an
+          // operator-set `T3CODE_CODEX_LAUNCH_ARGS` reached discovery but was
+          // dropped for the session that actually runs the turn.
+          launchArgs: resolveCodexLaunchArgs(
+            codexConfig.launchArgs,
+            options?.environment ?? process.env,
+          ),
           ...(options?.environment ? { environment: options.environment } : {}),
           ...(codexConfig.homePath ? { homePath: codexConfig.homePath } : {}),
           ...(isCodexResumeCursorSchema(input.resumeCursor)

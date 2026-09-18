@@ -47,6 +47,13 @@ import {
   type StartRunInput,
 } from "./ProductRun.ts";
 
+/**
+ * Marker for a cancellation the operator asked for. Recorded as a durable run
+ * event so an unacknowledged interrupt is still visible after a restart.
+ */
+export const CANCEL_REQUESTED_EVENT_ID = "cancel-requested";
+export const CANCEL_REQUESTED_MESSAGE = "the operator requested cancellation";
+
 const POLICY_AGENT_PROFILES = new Set(DEFAULT_AGENT_PROFILES.map((profile) => profile.id));
 
 function harnessError(operation: string, error: HarnessError): ProductRunError {
@@ -636,6 +643,17 @@ const makeProductRun = Effect.gen(function* () {
   const cancelRun: ProductRunShape["cancelRun"] = (input) =>
     Effect.gen(function* () {
       const record = yield* requireSession(input, store);
+      // Record the operator's decision before asking the provider. Cancellation
+      // is an operator fact, not a provider fact: if the provider never answers
+      // the interrupt, the request must still be durable and visible rather
+      // than disappearing with the unanswered call.
+      yield* store.saveRunEvent(record.runId, {
+        kind: "warning",
+        id: `${CANCEL_REQUESTED_EVENT_ID}:${record.runId}:${record.stepId}`,
+        at: input.now,
+        sessionId: record.harnessSessionId ?? record.runId,
+        message: CANCEL_REQUESTED_MESSAGE,
+      });
       yield* harness
         .cancelOperation({
           sessionId: record.harnessSessionId!,
@@ -643,7 +661,10 @@ const makeProductRun = Effect.gen(function* () {
         })
         .pipe(Effect.mapError((error) => harnessError("cancel", error)));
       // The interrupt lands asynchronously; refreshRun records the terminal
-      // state and releases the lease once the turn is provably interrupted.
+      // state and releases the lease once the turn is provably interrupted. A
+      // provider that never acknowledges leaves the run non-terminal on
+      // purpose — the product cannot prove the agent stopped — so the recorded
+      // request above is what tells the operator their cancel went unanswered.
     });
 
   const decideRecovery: ProductRunShape["decideRecovery"] = (input) =>

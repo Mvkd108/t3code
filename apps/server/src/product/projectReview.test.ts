@@ -15,12 +15,18 @@ import * as NodePath from "node:path";
 
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { assert, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as Domain from "@review-workspace-next/product-domain";
 import { Harness, makeFakeHarness, makeFakeHarnessState } from "@review-workspace-next/harness";
-import { ProductStore, ProductStoreLive } from "@review-workspace-next/product-store";
+import {
+  CANCEL_REQUESTED_EVENT_ID,
+  CANCEL_REQUESTED_MESSAGE,
+  ProductStore,
+  ProductStoreLive,
+} from "@review-workspace-next/product-store";
 
 import { ProjectReview, ProjectReviewLive } from "./projectReview.ts";
 
@@ -320,7 +326,9 @@ it.live("a run that has reported nothing for a long time is surfaced as stalled"
           const store = yield* ProductStore;
           const review = yield* ProjectReview;
 
-          const silent = new Date(Date.now() - 12 * 60 * 1000).toISOString();
+          const silent = DateTime.formatIso(
+            DateTime.subtract(yield* DateTime.now, { minutes: 12 }),
+          );
           const { plan, approvalRecord } = approvedPlan(root, worktree, {
             planId: "plan-stalled",
             stepId: "impl-0",
@@ -379,7 +387,7 @@ it.live("a run that reported recently is not called stalled", () =>
           const store = yield* ProductStore;
           const review = yield* ProjectReview;
 
-          const justNow = new Date().toISOString();
+          const justNow = DateTime.formatIso(yield* DateTime.now);
           const { plan, approvalRecord } = approvedPlan(root, worktree, {
             planId: "plan-busy",
             stepId: "impl-0",
@@ -408,6 +416,76 @@ it.live("a run that reported recently is not called stalled", () =>
             overview.attention.some((entry) => entry.kind === "stalled"),
             false,
             "an active run must not be reported as stalled",
+          );
+        }),
+        layer(root),
+      );
+    }),
+  ),
+);
+
+/**
+ * Cancelling asks the provider to interrupt and waits for it to say so. A
+ * provider that never answers leaves the run non-terminal on purpose — the
+ * product cannot prove the agent stopped — but the operator must not be left
+ * thinking their cancel worked, because the run still holds the worktree's
+ * write lease and blocks every later run on it.
+ */
+it.live("an unacknowledged cancellation is reported differently from plain silence", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { root, worktree } = makeTempRepo();
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          const review = yield* ProjectReview;
+
+          const silent = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 9 }));
+          const { plan, approvalRecord } = approvedPlan(root, worktree, {
+            planId: "plan-cancel-ignored",
+            stepId: "impl-0",
+          });
+          yield* store.savePlan(plan);
+          yield* store.saveApproval(plan.planId, approvalRecord, NOW);
+          yield* store.saveRunState({
+            runId: plan.planId,
+            planId: plan.planId,
+            stepId: "impl-0",
+            planFingerprint: approvalRecord.planFingerprint!,
+            commandId: "cmd-cancel",
+            projectId: PROJECT_ID,
+            harnessSessionId: "session-cancel",
+            worktreePath: worktree,
+            providerInstanceId: "opencode",
+            providerModelId: "m1",
+            message: "implement the feature",
+            state: "running",
+            createdAt: silent,
+            updatedAt: silent,
+          });
+
+          // Before the operator cancels: plain silence.
+          const before = yield* review.overview(PROJECT_ID);
+          const beforeItem = before.attention.find((entry) => entry.kind === "stalled");
+          assert.equal(beforeItem?.detail?.includes("Cancel it"), true);
+          assert.equal(beforeItem?.detail?.includes("write lease"), false);
+
+          // The operator's cancellation request, recorded durably.
+          yield* store.saveRunEvent(plan.planId, {
+            kind: "warning",
+            id: `${CANCEL_REQUESTED_EVENT_ID}:${plan.planId}:impl-0`,
+            at: silent,
+            sessionId: "session-cancel",
+            message: CANCEL_REQUESTED_MESSAGE,
+          });
+
+          const after = yield* review.overview(PROJECT_ID);
+          const afterItem = after.attention.find((entry) => entry.kind === "stalled");
+          assert.equal(afterItem?.detail?.includes("not acknowledged"), true);
+          assert.equal(
+            afterItem?.detail?.includes("write lease"),
+            true,
+            "the operator needs to know the worktree stays blocked",
           );
         }),
         layer(root),

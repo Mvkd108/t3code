@@ -26,7 +26,7 @@ import {
 } from "@review-workspace-next/product-domain";
 import type { StructuredPlan } from "@review-workspace-next/product-domain";
 import type { ProductRunRecord, ProductStoreFailure } from "@review-workspace-next/product-store";
-import { ProductStore } from "@review-workspace-next/product-store";
+import { CANCEL_REQUESTED_EVENT_ID, ProductStore } from "@review-workspace-next/product-store";
 import { Harness } from "@review-workspace-next/harness";
 
 import {
@@ -333,15 +333,25 @@ const makeProjectReview = Effect.gen(function* () {
             const silentForMs = now - Date.parse(run.updatedAt);
             if (Number.isFinite(silentForMs) && silentForMs >= STALLED_AFTER_MS) {
               const minutes = Math.floor(silentForMs / 60_000);
+              // Only a run already judged silent pays for its event history, so
+              // this stays off the hot path for a healthy workspace.
+              const events = yield* store.listRunEvents(run.runId);
+              const cancelRequested = events.some((event) =>
+                event.id.startsWith(CANCEL_REQUESTED_EVENT_ID),
+              );
               attention.push({
                 kind: "stalled",
                 planId,
                 stepId: run.stepId,
                 worktreePath,
-                detail:
-                  `the run has reported nothing for ${minutes} minute${minutes === 1 ? "" : "s"}; ` +
-                  `it may be working on a long step, or the provider may have stopped without ` +
-                  `saying so. Cancel it if it is not making progress.`,
+                detail: cancelRequested
+                  ? `cancellation was requested but the provider has not acknowledged it, and ` +
+                    `the run has reported nothing for ${minutes} minute${minutes === 1 ? "" : "s"}. ` +
+                    `It still holds the write lease on this worktree, so no other run can use ` +
+                    `it until this one ends.`
+                  : `the run has reported nothing for ${minutes} minute${minutes === 1 ? "" : "s"}; ` +
+                    `it may be working on a long step, or the provider may have stopped without ` +
+                    `saying so. Cancel it if it is not making progress.`,
               });
             }
             break;

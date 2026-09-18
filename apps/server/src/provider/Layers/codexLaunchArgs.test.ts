@@ -26,6 +26,31 @@ describe("resolveCodexLaunchArgs", () => {
   it("ignores whitespace-only environment values", () => {
     NodeAssert.equal(resolveCodexLaunchArgs("", { T3CODE_CODEX_LAUNCH_ARGS: "   " }), "");
   });
+
+  /**
+   * A curated environment that does not carry the override must not be treated
+   * as "the operator set nothing". The session path passed exactly such an
+   * environment, so an operator-set override reached provider discovery and was
+   * silently dropped for the session that runs the turn — codex reported
+   * `ready` while every dispatched run stalled.
+   */
+  it("finds nothing when a curated environment omits the override", () => {
+    NodeAssert.equal(resolveCodexLaunchArgs("", { PATH: "/usr/bin" }), "");
+  });
+
+  it("callers must fall back to the process environment themselves", () => {
+    const processEnv = { T3CODE_CODEX_LAUNCH_ARGS: "--config service_tier=fast" };
+    const curated = { PATH: "/usr/bin" };
+
+    // What the session path used to do: the override is lost.
+    NodeAssert.equal(resolveCodexLaunchArgs("", curated), "");
+
+    // What both the probe path and the session path now do.
+    NodeAssert.equal(
+      resolveCodexLaunchArgs("", { ...processEnv, ...curated }),
+      "--config service_tier=fast",
+    );
+  });
 });
 
 describe("codexAppServerArgs", () => {
