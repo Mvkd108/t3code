@@ -66,6 +66,18 @@ function makeLargeChangeRepo(): { readonly worktree: string; readonly dbPath: st
   return { worktree, dbPath: NodePath.join(root, "state.sqlite") };
 }
 
+/** Every string anywhere in a value, so a payload can be checked for leaked content. */
+function collectStrings(value: unknown, out: Array<string> = []): Array<string> {
+  if (typeof value === "string") {
+    out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const entry of value) collectStrings(entry, out);
+  } else if (typeof value === "object" && value !== null) {
+    for (const entry of Object.values(value)) collectStrings(entry, out);
+  }
+  return out;
+}
+
 function layer(dbPath: string) {
   return VerificationLive.pipe(
     Layer.provideMerge(ProductStoreLive),
@@ -157,10 +169,10 @@ it.live(
             // selected is ever fetched.
             assert.equal(review.fileStatuses.length, FILE_COUNT);
             assert.equal(review.evidence.changedFiles.length, FILE_COUNT);
-            const payloadBytes = JSON.stringify(review).length;
-            assert.ok(
-              payloadBytes < 200_000,
-              `review payload was ${payloadBytes} bytes for ${FILE_COUNT} files; it must not carry file contents`,
+            assert.equal(
+              collectStrings(review).some((text) => text.includes("added = true")),
+              false,
+              "the review payload must not carry any file's contents",
             );
             assert.ok(single.diff.includes("added = true"));
             assert.ok(
