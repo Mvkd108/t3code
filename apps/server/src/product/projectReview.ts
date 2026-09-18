@@ -13,6 +13,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeOS from "node:os";
 
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
@@ -75,6 +76,7 @@ export interface AttentionItem {
     | "needs-recovery-decision"
     | "stale-evidence"
     | "acceptance-blocked"
+    | "stalled"
     | "failed";
   readonly planId: string;
   readonly stepId?: string;
@@ -177,6 +179,17 @@ const makeProjectReview = Effect.gen(function* () {
     return computeDiffFingerprint({ baseRef, currentRef: "working-tree", files: identities });
   });
 
+  /**
+   * How long a non-terminal run may produce nothing before the operator is told.
+   *
+   * A run whose provider never reports back stays `running` forever. The state is
+   * not a lie — the product cannot prove the agent stopped — but saying nothing
+   * leaves the operator with no reason to look and no action to take. Surfacing it
+   * as an attention item keeps the run state honest while making the silence
+   * visible; the operator still decides whether to cancel.
+   */
+  const STALLED_AFTER_MS = 3 * 60 * 1000;
+
   const overview: ProjectReviewShape["overview"] = Effect.fn("projectReview.overview")(function* (
     projectId: string,
   ) {
@@ -262,6 +275,7 @@ const makeProjectReview = Effect.gen(function* () {
       ),
     );
 
+    const now = yield* Clock.currentTimeMillis;
     const runs: Array<RunReviewEntry> = [];
     const attention: Array<AttentionItem> = [];
     for (const { planId, plan, runs: runsByPlan } of planEntries) {
@@ -312,6 +326,26 @@ const makeProjectReview = Effect.gen(function* () {
               ...(run.errorDetail !== undefined ? { detail: run.errorDetail } : {}),
             });
             break;
+          case "prepared":
+          case "dispatching":
+          case "accepted":
+          case "running": {
+            const silentForMs = now - Date.parse(run.updatedAt);
+            if (Number.isFinite(silentForMs) && silentForMs >= STALLED_AFTER_MS) {
+              const minutes = Math.floor(silentForMs / 60_000);
+              attention.push({
+                kind: "stalled",
+                planId,
+                stepId: run.stepId,
+                worktreePath,
+                detail:
+                  `the run has reported nothing for ${minutes} minute${minutes === 1 ? "" : "s"}; ` +
+                  `it may be working on a long step, or the provider may have stopped without ` +
+                  `saying so. Cancel it if it is not making progress.`,
+              });
+            }
+            break;
+          }
           case "completed":
             if (evidenceStale === true) {
               attention.push({

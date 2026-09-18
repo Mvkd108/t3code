@@ -304,3 +304,114 @@ it.live("reports attention items for blocked and awaiting-approval runs", () =>
     }).pipe(Effect.orDie),
   ),
 );
+
+/**
+ * A run whose provider stops reporting stays `running` — the product cannot
+ * prove the agent stopped, so it must not claim otherwise. But silence with no
+ * attention item leaves the operator no reason to look and no action to take,
+ * which is how a stuck run becomes invisible.
+ */
+it.live("a run that has reported nothing for a long time is surfaced as stalled", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { root, worktree } = makeTempRepo();
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          const review = yield* ProjectReview;
+
+          const silent = new Date(Date.now() - 12 * 60 * 1000).toISOString();
+          const { plan, approvalRecord } = approvedPlan(root, worktree, {
+            planId: "plan-stalled",
+            stepId: "impl-0",
+          });
+          yield* store.savePlan(plan);
+          yield* store.saveApproval(plan.planId, approvalRecord, NOW);
+          yield* store.saveRunState({
+            runId: plan.planId,
+            planId: plan.planId,
+            stepId: "impl-0",
+            planFingerprint: approvalRecord.planFingerprint!,
+            commandId: "cmd-stalled",
+            projectId: PROJECT_ID,
+            harnessSessionId: "session-stalled",
+            worktreePath: worktree,
+            providerInstanceId: "opencode",
+            providerModelId: "m1",
+            message: "implement the feature",
+            state: "running",
+            createdAt: silent,
+            updatedAt: silent,
+          });
+
+          const overview = yield* review.overview(PROJECT_ID);
+          const stalled = overview.attention.find((entry) => entry.kind === "stalled");
+
+          assert.equal(stalled !== undefined, true, "a silent run must reach the operator");
+          assert.equal(stalled?.planId, "plan-stalled");
+          assert.equal(stalled?.stepId, "impl-0");
+          assert.equal(stalled?.detail?.includes("12 minutes"), true);
+          assert.equal(
+            stalled?.detail?.includes("Cancel it"),
+            true,
+            "the operator needs an action, not just a notice",
+          );
+
+          // The run state itself stays honest: the product has not proven the
+          // agent stopped, so it is still running.
+          assert.equal(
+            overview.runs.find((entry) => entry.planId === "plan-stalled")?.state,
+            "running",
+          );
+        }),
+        layer(root),
+      );
+    }),
+  ),
+);
+
+it.live("a run that reported recently is not called stalled", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { root, worktree } = makeTempRepo();
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          const review = yield* ProjectReview;
+
+          const justNow = new Date().toISOString();
+          const { plan, approvalRecord } = approvedPlan(root, worktree, {
+            planId: "plan-busy",
+            stepId: "impl-0",
+          });
+          yield* store.savePlan(plan);
+          yield* store.saveApproval(plan.planId, approvalRecord, NOW);
+          yield* store.saveRunState({
+            runId: plan.planId,
+            planId: plan.planId,
+            stepId: "impl-0",
+            planFingerprint: approvalRecord.planFingerprint!,
+            commandId: "cmd-busy",
+            projectId: PROJECT_ID,
+            harnessSessionId: "session-busy",
+            worktreePath: worktree,
+            providerInstanceId: "opencode",
+            providerModelId: "m1",
+            message: "implement the feature",
+            state: "running",
+            createdAt: justNow,
+            updatedAt: justNow,
+          });
+
+          const overview = yield* review.overview(PROJECT_ID);
+          assert.equal(
+            overview.attention.some((entry) => entry.kind === "stalled"),
+            false,
+            "an active run must not be reported as stalled",
+          );
+        }),
+        layer(root),
+      );
+    }),
+  ),
+);
