@@ -502,6 +502,49 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
         );
         assert.equal(archiveMissing.status, 404);
 
+        // A step's trusted-check contract must survive the wire. If the plan
+        // schema drops it, required checks can never be configured through the
+        // product's own API and acceptance gating silently never engages.
+        const checkedPlan = {
+          planId: "plan-checks",
+          objective: "a plan with a check contract",
+          createdAt: "2026-09-18T00:00:00.000Z",
+          steps: [
+            {
+              id: "impl-0",
+              objective: "implement",
+              roles: ["implementer"],
+              target: {
+                providerInstanceId: "test-provider",
+                providerDriver: "test",
+                providerModelId: "test-model",
+                displayModelName: "Test Model",
+                agentProfile: "implementer",
+                worktreePolicy: { mode: "create-isolated" },
+                sessionPolicy: { mode: "fresh", restartSafe: false },
+              },
+              dependencies: [],
+              requestedPermissions: [],
+              risks: [],
+              requiredChecks: ["git-status"],
+              advisoryChecks: ["lint"],
+            },
+          ],
+          approval: { state: "awaiting-approval" },
+          requestedPermissions: [],
+          risks: [],
+        };
+        const savedChecked = yield* jsonPost(`${baseUrl}/api/product/plans`, checkedPlan);
+        assert.equal(savedChecked.status, 200);
+        const reloadedChecked = yield* HttpClient.get(
+          `${baseUrl}/api/product/plans/plan-checks`,
+        ).pipe(Effect.flatMap((response) => response.json));
+        const checkedStep = (
+          reloadedChecked as { readonly steps: ReadonlyArray<Record<string, unknown>> }
+        ).steps[0];
+        assert.deepEqual(checkedStep?.requiredChecks, ["git-status"]);
+        assert.deepEqual(checkedStep?.advisoryChecks, ["lint"]);
+
         // Review-surface refusals are the caller's fault, not the server's: an
         // unknown run is a 404, and a diff path the client invented is a 400
         // that names the problem. Reporting these as 500s hid the reason from

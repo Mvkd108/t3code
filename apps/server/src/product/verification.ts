@@ -175,10 +175,16 @@ const makeVerification = Effect.gen(function* () {
       const step = Option.isSome(plan)
         ? plan.value.steps.find((candidate) => candidate.id === input.stepId)
         : undefined;
+      // Advisory checks run and are recorded exactly like required ones; only
+      // the required contract gates acceptance. Running only required checks
+      // meant the advisory distinction could never appear in the evidence.
       const requiredChecks = step?.requiredChecks ?? [];
+      const advisoryChecks = (step?.advisoryChecks ?? []).filter(
+        (checkId) => !requiredChecks.includes(checkId),
+      );
 
       const checkResults: Array<TrustedCheckResult> = [];
-      for (const checkId of requiredChecks) {
+      for (const checkId of [...requiredChecks, ...advisoryChecks]) {
         const definition = yield* store.loadCheckDefinition(checkId);
         if (Option.isNone(definition)) continue;
         const result = yield* Effect.tryPromise({

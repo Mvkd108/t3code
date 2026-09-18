@@ -48,6 +48,12 @@ export interface PlanStep {
   readonly risks: ReadonlyArray<RiskNote>;
   /** Server-owned trusted check definition ids required for this step. */
   readonly requiredChecks?: ReadonlyArray<string> | undefined;
+  /**
+   * Server-owned trusted check ids run for information only. They are executed
+   * and recorded exactly like required checks, and shown separately, but a
+   * failure never blocks acceptance.
+   */
+  readonly advisoryChecks?: ReadonlyArray<string> | undefined;
 }
 
 export interface StructuredPlan {

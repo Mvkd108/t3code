@@ -58,6 +58,14 @@ export const PlanStepWire = Schema.Struct({
   parallelGroup: Schema.optional(Schema.String),
   requestedPermissions: Schema.Array(PermissionRequestWire),
   risks: Schema.Array(RiskNoteWire),
+  /**
+   * Server-owned trusted check ids. Required checks gate acceptance; advisory
+   * checks are recorded and shown but never block. Omitting these from the wire
+   * silently stripped a plan's check contract, so a plan saved through the API
+   * could never gate on a check.
+   */
+  requiredChecks: Schema.optional(Schema.Array(Schema.String)),
+  advisoryChecks: Schema.optional(Schema.Array(Schema.String)),
 });
 
 export const PlanApprovalWire = Schema.Struct({

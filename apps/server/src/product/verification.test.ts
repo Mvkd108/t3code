@@ -58,6 +58,7 @@ function seedRun(
   store: ProductStore["Service"],
   worktree: string,
   requiredChecks: ReadonlyArray<string> = ["git-status"],
+  advisoryChecks: ReadonlyArray<string> = [],
 ): Effect.Effect<void, ProductStoreFailure> {
   return Effect.gen(function* () {
     yield* store.savePlan({
@@ -81,6 +82,7 @@ function seedRun(
           requestedPermissions: [],
           risks: [],
           ...(requiredChecks.length > 0 ? { requiredChecks } : {}),
+          ...(advisoryChecks.length > 0 ? { advisoryChecks } : {}),
         },
       ],
       approval: { state: "approved", approvedAt: NOW, approvedBy: "operator" },
@@ -105,6 +107,19 @@ function seedRun(
       terminalAt: NOW,
     });
   });
+}
+
+/** A real check that exits nonzero: git refuses to resolve a ref that is absent. */
+function failingCheck(worktree: string, checkId = "failing-check", required = true) {
+  const definition = {
+    checkId,
+    command: ["git", "-C", worktree, "rev-parse", "--verify", "refs/heads/definitely-absent"],
+    directory: worktree,
+    timeoutMs: 30_000,
+    environment: [],
+    required,
+  };
+  return { ...definition, definitionHash: computeDefinitionHash(definition) };
 }
 
 function gitStatusCheck(worktree: string) {
@@ -541,6 +556,123 @@ it.live("a required check that never ran blocks the review surface, not just a f
             true,
           );
           assert.deepEqual([...detail.requiredCheckIds], ["git-status", "never-ran"]);
+        }),
+        layer(dbPath),
+      );
+    }),
+  ),
+);
+
+it.live("a required check that runs and fails blocks acceptance and names itself", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { worktree, dbPath } = yield* Effect.promise(async () => {
+        const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "verify-failcheck-"));
+        const dir = NodePath.join(root, "repo");
+        NodeFS.mkdirSync(dir, { recursive: true });
+        initRepo(dir);
+        NodeFS.writeFileSync(NodePath.join(dir, "README.md"), "v1\nchange\n", "utf8");
+        return { worktree: dir, dbPath: NodePath.join(root, "state.sqlite") };
+      });
+
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          const verification = yield* Verification;
+          yield* store.saveCheckDefinition(gitStatusCheck(worktree), NOW);
+          yield* store.saveCheckDefinition(failingCheck(worktree), NOW);
+          yield* seedRun(store, worktree, ["git-status", "failing-check"]);
+
+          const evidence = yield* verification.verifyRun({
+            runId: "plan-verify-1",
+            stepId: "impl-0",
+            now: NOW,
+          });
+
+          // The check really executed: a recorded nonzero exit, bound to this
+          // evidence, not a synthesized failure.
+          const failed = evidence.trustedCheckResults.find(
+            (result) => result.checkId === "failing-check",
+          );
+          assert.equal(failed?.status, "failed");
+          assert.equal(failed?.exitCode !== 0, true);
+          assert.equal(failed?.boundFingerprint, evidence.diffFingerprint);
+          assert.equal(
+            evidence.trustedCheckResults.find((result) => result.checkId === "git-status")?.status,
+            "passed",
+          );
+
+          const detail = yield* verification.reviewDetail("plan-verify-1", "impl-0");
+          const gate = yield* verification.canAccept({
+            runId: "plan-verify-1",
+            stepId: "impl-0",
+            now: NOW,
+          });
+          assert.equal(detail.mergeReadiness.ready, false);
+          assert.equal(gate.allowed, false);
+          assert.deepEqual([...detail.mergeReadiness.reasons], [...gate.reasons]);
+          assert.equal(
+            detail.mergeReadiness.reasons.some((reason) => reason.includes("failing-check")),
+            true,
+            "the operator must be told which check failed",
+          );
+        }),
+        layer(dbPath),
+      );
+    }),
+  ),
+);
+
+it.live("an advisory check runs, is recorded as failed, and never blocks acceptance", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { worktree, dbPath } = yield* Effect.promise(async () => {
+        const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "verify-advisory-"));
+        const dir = NodePath.join(root, "repo");
+        NodeFS.mkdirSync(dir, { recursive: true });
+        initRepo(dir);
+        NodeFS.writeFileSync(NodePath.join(dir, "README.md"), ["v1", "change", ""].join("\n"));
+        return { worktree: dir, dbPath: NodePath.join(root, "state.sqlite") };
+      });
+
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const store = yield* ProductStore;
+          const verification = yield* Verification;
+          yield* store.saveCheckDefinition(gitStatusCheck(worktree), NOW);
+          yield* store.saveCheckDefinition(failingCheck(worktree, "advisory-check", false), NOW);
+          yield* seedRun(store, worktree, ["git-status"], ["advisory-check"]);
+
+          const evidence = yield* verification.verifyRun({
+            runId: "plan-verify-1",
+            stepId: "impl-0",
+            now: NOW,
+          });
+
+          // The advisory check really ran and really failed.
+          const advisory = evidence.trustedCheckResults.find(
+            (result) => result.checkId === "advisory-check",
+          );
+          assert.equal(advisory?.status, "failed");
+          assert.equal(advisory?.boundFingerprint, evidence.diffFingerprint);
+
+          const detail = yield* verification.reviewDetail("plan-verify-1", "impl-0");
+          const gate = yield* verification.canAccept({
+            runId: "plan-verify-1",
+            stepId: "impl-0",
+            now: NOW,
+          });
+
+          // Only the step's required contract gates acceptance, so a failing
+          // advisory check is visible without blocking the operator.
+          assert.deepEqual([...detail.requiredCheckIds], ["git-status"]);
+          assert.equal(detail.mergeReadiness.ready, true);
+          assert.equal(gate.allowed, true);
+          assert.equal(
+            detail.mergeReadiness.reasons.some((reason) => reason.includes("advisory-check")),
+            false,
+            "an advisory failure must not appear as a blocking reason",
+          );
         }),
         layer(dbPath),
       );
