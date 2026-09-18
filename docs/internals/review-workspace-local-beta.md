@@ -35,17 +35,34 @@ and the discovered model list. This is the first diagnostic to run.
 
 Known statuses on the reference machine:
 
-- **codex**: `ready` with 5 available models when launched with
-  `T3CODE_CODEX_LAUNCH_ARGS="--config service_tier=fast"`. Live turns are
-  currently blocked by an upstream T3↔codex protocol mismatch: T3's vendored
-  `effect-codex-app-server` bindings expect `["thread"]["sessionId"]` in the
-  `thread/start` response and codex-cli 0.125.0 does not provide it (server
-  trace: `CodexAppServerRequestError: Invalid payload for method 'thread/start'`).
-  The product surfaces this as `harness-failed`; it is not a product defect.
-- **claudeAgent**: `ready` with models (sonnet-5 default, opus-5, fable-5-1,
-  haiku-4-5, …). Live turns work through the product path but the operator's
-  account enforces a session limit (resets daily at 21:10 Asia/Kolkata); the
-  coordinator replies with the provider's own limit message.
+- **codex**: `error` out of the box on this machine, and `ready` with 5
+  available models when launched with
+  `T3CODE_CODEX_LAUNCH_ARGS="--config service_tier=fast"`.
+
+  **There is no T3↔codex protocol mismatch.** An earlier revision of this
+  document recorded one; it was a misdiagnosis and is withdrawn. Probing the
+  installed `codex app-server` with the exact params the product builds returns
+  a valid reply that decodes into the metadata the session runtime keeps
+  (regression coverage: `CodexSessionRuntime.test.ts`, "codex thread/start
+  contract").
+
+  The real cause is this machine's `~/.codex/config.toml:8`, which sets
+  `service_tier = "default"` — invalid for codex-cli 0.125.0, which expects
+  `fast` or `flex`. The app-server emits a `configWarning` at initialize and
+  then refuses **every** thread operation with
+  `-32600 failed to load configuration`. The product now reports that verbatim,
+  including the file position and that no model was contacted.
+
+  Two ways to fix it, in order of preference: correct the one line in
+  `~/.codex/config.toml`, or set the launch-args override above per launch.
+
+- **claudeAgent**: `ready` with models (fable-5-1 default, opus-5, …). Live
+  turns work through the product path: a dispatch reaches the provider
+  (`session-created`, `message-accepted`, `activity`) before the account's usage
+  limit stops the turn. The limit surfaces as a `warning` event carrying the
+  provider's own message and the run becomes a durable terminal `failed` — it is
+  never stranded in `dispatching`, and a duplicate start is refused with
+  `already-dispatched`.
 - **opencode / cursor / grok / antigravity**: disabled in T3 settings on this
   machine.
 
@@ -68,11 +85,21 @@ collide with the host's `effect_sql_migrations`. Migrations are additive:
 - 4 adds `review_plans.objective` (backfilled from `plan_json`).
 - 5 adds the plan pipeline state columns (`pipeline_state`,
   `pipeline_started_at`, `pipeline_terminal_at`).
+- 6 creates the versioned framework tables.
+- 7–8 add the coordinator session id and pending request ids.
+- 9 creates `review_archived_worktrees` (a read-and-restore flag; archiving
+  never touches the worktree on disk).
+- 10 creates `review_reviewed_files`, the per-file reviewed markers bound to the
+  patch hash the reviewer actually saw.
 
-A database written by an older host is upgraded in place; a database newer than
-the host is refused rather than guessed at. Regression coverage: store tests
-run migrations on a fresh SQLite file and across a fresh store instance over
-the same file.
+A database written by an older host is upgraded in place; a database written by
+a **newer** build is refused rather than guessed at, naming the migration ids it
+does not recognise. That refusal did not exist before it was added and tested;
+until then an older build would silently operate on a schema it did not
+understand. Regression coverage: `migrations.test.ts` applies every migration in
+order on a fresh file, re-opens the same file and asserts every durable record
+survives (including the migration-10 reviewed markers), and asserts a newer
+unknown schema is refused.
 
 ## Startup
 
@@ -131,6 +158,23 @@ pipeline. `GET /api/product/runs/reconcile` and
   does not exist; `product_not_found` / `product_conflict` are the typed
   product errors for missing/conflicting resources.
 
+## Measured performance
+
+Reference machine, warm, real repositories (committed as benchmarks so they keep
+being checked):
+
+| Scenario                                        | Time                |
+| ----------------------------------------------- | ------------------- |
+| `projectOverview`, 21 worktrees + 20 work units | ~2.9 s (budget 5 s) |
+| `verifyRun`, 500-file change set                | ~1.0 s              |
+| `reviewDetail`, 500-file change set             | ~1.1 s              |
+| One `perFileDiff`                               | ~0.1 s              |
+
+Overview cost is dominated by spawning git per worktree, and the workspace
+re-polls it every few seconds, so both hot paths batch and parallelise their git
+work. Only the selected file's diff is ever fetched, and the review payload
+never carries file contents.
+
 ## Known limitations
 
 - Codex live turns are blocked by the upstream T3↔codex `thread/start` schema
@@ -138,11 +182,14 @@ pipeline. `GET /api/product/runs/reconcile` and
   `effect-codex-app-server` bindings, not the product.
 - The Claude account's session limit can block live turns (resets 21:10
   Asia/Kolkata); the product path itself is proven up to the provider.
-- `/workspace` is a functional prototype: provider settings, framework builder,
-  deeper offline/recovery states, per-question UI rendering, and the original
-  review workspace's project rail / worktree / diff / checks surfaces are not
-  yet fully integrated. The route has no `beforeLoad` auth redirect (its data
-  calls are all refused unauthenticated).
+- `/workspace` renders the adaptive workspace and the full review surface
+  (summary, merge readiness with concrete reasons, changed files with
+  working-tree status and filtering, one-file-at-a-time diff with an explicit
+  full-diff view, checks, findings, activity, acceptance history). Still not
+  integrated: provider settings, the framework builder, and deeper offline and
+  recovery states. The route **does** have a `beforeLoad` guard that redirects
+  to `/pair` when unauthenticated (an earlier revision said it did not), and its
+  data calls are refused unauthenticated regardless.
 - Question answering supports per-question ids end to end; the UI currently
   answers one question at a time.
 - `stalled` cannot distinguish an interrupted agent from a long tool call
@@ -167,6 +214,13 @@ upstream harness. No upstream license notice was removed.
       evidence → stored trusted check → human acceptance) and the exact
       provider/model is recorded.
 - [ ] Restart during a run neither loses nor repeats a step.
-- [ ] Loopback-only verified (no LAN/remote listener).
+- [ ] Loopback-only verified (no LAN/remote listener). The product surface now
+      refuses to start on a non-loopback host and names the configured host, so
+      this is enforced rather than only inspected.
+- [ ] Every product endpoint carries the authenticated-environment middleware
+      (`httpAuth.test.ts` walks the declared API rather than sampling routes).
+- [ ] Performance budgets hold: `projectOverview` over ~20 worktrees and work
+      units under 5 s, and a 500-file change set verifies without minutes of
+      git work (`projectReviewScale.test.ts`, `verificationScale.test.ts`).
 - [ ] Exported framework/config JSON contains no credentials or session tokens.
 - [ ] `git diff --check` clean; no secrets committed.
