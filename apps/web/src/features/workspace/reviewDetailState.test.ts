@@ -81,3 +81,21 @@ describe("filterReviewFiles", () => {
     expect(filterReviewFiles(files, "gone", reviewed, statuses)).toEqual(["c.ts"]);
   });
 });
+
+describe("classifyChecks timeout reporting", () => {
+  it("reads a timed-out check differently from a plain failure", () => {
+    const { requiredChecks, advisoryChecks } = classifyChecks(
+      ["slow-check"],
+      [
+        { checkId: "slow-check", status: "failed", timedOut: true },
+        { checkId: "lint", status: "failed" },
+      ],
+      definitions,
+    );
+
+    expect(requiredChecks).toEqual([
+      { checkId: "slow-check", label: "slow-check", state: "timed out" },
+    ]);
+    expect(advisoryChecks).toEqual([{ checkId: "lint", label: "lint", state: "failed" }]);
+  });
+});

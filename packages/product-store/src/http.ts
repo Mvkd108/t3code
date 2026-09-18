@@ -104,6 +104,15 @@ export const TrustedCheckConfigWire = Schema.Struct({
   definitionHash: Schema.String,
 });
 
+/**
+ * A check result as the operator's client sees it.
+ *
+ * Deliberately excludes the captured `stdout`/`stderr`. A trusted check is an
+ * operator-authored command, but its output is still arbitrary process output
+ * and must not reach UI state, exports, or screenshots. Everything needed to
+ * act on a blocked acceptance — which check, against which evidence, how it
+ * ended, and how long it took — is carried without it.
+ */
 export const TrustedCheckResultWire = Schema.Struct({
   checkId: Schema.String,
   definitionHash: Schema.String,
@@ -121,6 +130,13 @@ export const TrustedCheckResultWire = Schema.Struct({
   startedAt: Schema.optional(Schema.String),
   finishedAt: Schema.optional(Schema.String),
   boundFingerprint: Schema.String,
+  /**
+   * How the check ended. Without these the operator could see that a required
+   * check blocked acceptance but not whether it failed or simply ran out of
+   * time.
+   */
+  durationMs: Schema.optional(Schema.Number),
+  timedOut: Schema.optional(Schema.Boolean),
 });
 
 export const ConflictRecordWire = Schema.Struct({

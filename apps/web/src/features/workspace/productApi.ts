@@ -488,6 +488,9 @@ export interface VerificationEvidenceWire {
     readonly status: string;
     readonly exitCode?: number | undefined;
     readonly boundFingerprint: string;
+    readonly durationMs?: number | undefined;
+    /** A timed-out check never passes, and reads differently from a failure. */
+    readonly timedOut?: boolean | undefined;
   }>;
   readonly reviewFindings: ReadonlyArray<{
     readonly id: string;

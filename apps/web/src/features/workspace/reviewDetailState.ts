@@ -56,7 +56,11 @@ export interface CheckView {
  */
 export function classifyChecks(
   requiredCheckIds: ReadonlyArray<string>,
-  results: ReadonlyArray<{ readonly checkId: string; readonly status: string }>,
+  results: ReadonlyArray<{
+    readonly checkId: string;
+    readonly status: string;
+    readonly timedOut?: boolean | undefined;
+  }>,
   definitions: ReadonlyArray<CheckDefinitionWire>,
 ): {
   readonly requiredChecks: ReadonlyArray<CheckView>;
@@ -67,18 +71,26 @@ export function classifyChecks(
   const label = (checkId: string) => defByCheckId.get(checkId)?.checkId ?? checkId;
   const requiredSet = new Set(requiredCheckIds);
 
+  // A check killed by its timeout never passed, and "timed out" tells the
+  // operator something different from a plain failure.
+  const stateOf = (result: { readonly status: string; readonly timedOut?: boolean | undefined }) =>
+    result.timedOut === true ? "timed out" : result.status;
+
   return {
-    requiredChecks: requiredCheckIds.map((checkId) => ({
-      checkId,
-      label: label(checkId),
-      state: resultByCheckId.get(checkId)?.status ?? "not run",
-    })),
+    requiredChecks: requiredCheckIds.map((checkId) => {
+      const result = resultByCheckId.get(checkId);
+      return {
+        checkId,
+        label: label(checkId),
+        state: result ? stateOf(result) : "not run",
+      };
+    }),
     advisoryChecks: results
       .filter((result) => !requiredSet.has(result.checkId))
       .map((result) => ({
         checkId: result.checkId,
         label: label(result.checkId),
-        state: result.status,
+        state: stateOf(result),
       })),
   };
 }

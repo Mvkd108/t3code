@@ -48,7 +48,7 @@ const runStateLabel: Record<string, string> = {
 function checkTone(state: string): "success" | "destructive" | "warning" | "info" | "outline" {
   if (state === "passed") return "success";
   if (state === "failed") return "destructive";
-  if (state === "stale" || state === "not run") return "warning";
+  if (state === "stale" || state === "not run" || state === "timed out") return "warning";
   if (state === "running") return "info";
   return "outline";
 }
