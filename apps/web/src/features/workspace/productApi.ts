@@ -72,11 +72,16 @@ export interface ProviderWire {
   readonly enabled: boolean;
   readonly installed: boolean;
   readonly status: string;
+  /** Actionable diagnostic when the provider is not ready. */
+  readonly detail?: string | undefined;
+  readonly capabilities?: ReadonlyArray<string> | undefined;
   readonly models: ReadonlyArray<{
     readonly slug: string;
     readonly name: string;
     readonly aliases?: ReadonlyArray<string> | undefined;
     readonly available: boolean;
+    readonly isDefault?: boolean | undefined;
+    readonly supportedReasoningSettings?: ReadonlyArray<string> | undefined;
   }>;
 }
 
@@ -108,6 +113,10 @@ export const productApi = {
     post<null>(`/api/product/runs/${planId}/${stepId}/cancel`, {}),
   decideRecovery: (planId: string, stepId: string, payload: unknown) =>
     post<null>(`/api/product/runs/${planId}/${stepId}/recovery`, payload),
+  forceTerminateRun: (planId: string, stepId: string, payload: unknown) =>
+    post<null>(`/api/product/runs/${planId}/${stepId}/force-terminate`, payload),
+  confirmProviderStop: (planId: string, stepId: string) =>
+    post<boolean>(`/api/product/runs/${planId}/${stepId}/provider-stop`, {}),
   reconcileRuns: () => get<ReadonlyArray<RunEntryWire>>("/api/product/runs/reconcile"),
   listPlanRuns: (planId: string) =>
     get<ReadonlyArray<RunHistoryEntryWire>>(`/api/product/plans/${planId}/runs`),
@@ -120,6 +129,11 @@ export const productApi = {
     post<DiffResultWire>(`/api/product/runs/${planId}/${stepId}/diff`, { path }),
   setFileReviewed: (planId: string, stepId: string, path: string, reviewed: boolean) =>
     post<null>(`/api/product/runs/${planId}/${stepId}/files/reviewed`, { path, reviewed }),
+  runBrowserCheck: (planId: string, stepId: string, recipeId: string) =>
+    post<BrowserCheckSummaryWire>(
+      `/api/product/runs/${planId}/${stepId}/browser-checks/${recipeId}/run`,
+      {},
+    ),
   latestEvidence: (planId: string, stepId: string) =>
     get<VerificationEvidenceWire>(`/api/product/runs/${planId}/${stepId}/evidence`),
   acceptanceGate: (planId: string, stepId: string) =>
@@ -132,6 +146,15 @@ export const productApi = {
   listFrameworks: () => get<ReadonlyArray<FrameworkWire>>("/api/product/frameworks"),
   getFramework: (frameworkId: string) =>
     get<FrameworkWire>(`/api/product/frameworks/${frameworkId}`),
+  saveFramework: (definition: unknown) => post<null>("/api/product/frameworks", definition),
+  instantiateFrameworkPreset: (payload: unknown) =>
+    post<FrameworkPresetWire>("/api/product/frameworks/presets", payload),
+  suggestRoute: (payload: unknown) =>
+    post<RouteSuggestionWire>("/api/product/routing/suggest", payload),
+  listRouteRecords: () => get<ReadonlyArray<RouteRecordWire>>("/api/product/routing/records"),
+  planBudget: (planId: string) => get<PlanBudgetWire>(`/api/product/plans/${planId}/budget`),
+  grantBudgetOverride: (planId: string, payload: unknown) =>
+    post<null>(`/api/product/plans/${planId}/budget-override`, payload),
   buildFrameworkPlan: (frameworkId: string, payload: unknown) =>
     post<{ readonly plan: PlanWire; readonly planFingerprint: string }>(
       `/api/product/frameworks/${frameworkId}/build`,
@@ -234,6 +257,11 @@ export interface PlanApprovalWire {
   readonly revisedAt?: string | undefined;
 }
 
+export interface ExecutionBudgetWire {
+  readonly maxAgentCalls?: number | undefined;
+  readonly maxCostUsd?: number | undefined;
+}
+
 export interface PlanWire {
   readonly planId: string;
   readonly objective: string;
@@ -242,6 +270,23 @@ export interface PlanWire {
   readonly approval: PlanApprovalWire;
   readonly requestedPermissions: ReadonlyArray<unknown>;
   readonly risks: ReadonlyArray<RiskNoteWire>;
+  /** The route proposal this plan implements, when built from a suggestion. */
+  readonly routeRecordId?: string | undefined;
+  /** The operator's ceiling on additional agent calls and reported spend. */
+  readonly budget?: ExecutionBudgetWire | undefined;
+}
+
+export interface PlanBudgetWire {
+  readonly budget?: ExecutionBudgetWire | undefined;
+  readonly dispatchedCalls: number;
+  readonly reportedCostUsd?: number | undefined;
+  readonly override?:
+    | {
+        readonly grantedAt: string;
+        readonly grantedBy?: string | undefined;
+        readonly reason: string;
+      }
+    | undefined;
 }
 
 export interface CheckDefinitionWire {
@@ -257,12 +302,14 @@ export interface CheckDefinitionWire {
 export interface FrameworkRoleWire {
   readonly selector: unknown;
   readonly alias?: string | undefined;
+  readonly effort?: string | undefined;
 }
 
 export interface FrameworkWire {
   readonly frameworkId: string;
   readonly version: number;
   readonly name: string;
+  readonly presetId?: string | undefined;
   readonly description?: string | undefined;
   readonly roles: {
     readonly planner: FrameworkRoleWire;
@@ -279,6 +326,60 @@ export interface FrameworkWire {
   readonly worktreeStrategy: string;
   readonly policy: unknown;
   readonly createdAt: string;
+}
+
+export type FrameworkSelectorWire =
+  | {
+      readonly kind: "exact";
+      readonly providerInstanceId: string;
+      readonly providerModelId: string;
+    }
+  | { readonly kind: "capability"; readonly capability: string };
+
+export type RouteDecisionWire =
+  | { readonly kind: "explicit"; readonly frameworkId: string; readonly reason: string }
+  | {
+      readonly kind: "routed";
+      readonly frameworkId: string;
+      readonly presetId: string;
+      readonly expectedAgentCalls: number;
+      readonly reason: string;
+    }
+  | { readonly kind: "no-route"; readonly reason: string };
+
+export interface RoutedCandidateWire {
+  readonly frameworkId: string;
+  readonly presetId: string;
+  readonly expectedAgentCalls: number;
+  readonly withinBudget: boolean;
+}
+
+export interface RouteSuggestionWire {
+  readonly decision: RouteDecisionWire;
+  readonly candidates: ReadonlyArray<RoutedCandidateWire>;
+  readonly recordId: string;
+}
+
+export interface RouteRecordWire {
+  readonly recordId: string;
+  readonly taskType: string;
+  readonly decisionKind: string;
+  readonly frameworkId?: string | undefined;
+  readonly presetId?: string | undefined;
+  readonly reason: string;
+  readonly createdAt: string;
+  readonly outcome?: string | undefined;
+  readonly agentCalls?: number | undefined;
+  readonly tokens?: number | undefined;
+  readonly latencyMs?: number | undefined;
+}
+
+export interface FrameworkPresetWire {
+  readonly presetId: string;
+  readonly name: string;
+  readonly description: string;
+  readonly expectedModelCalls: number;
+  readonly definition: FrameworkWire;
 }
 
 export interface RunHistoryEntryWire {
@@ -351,6 +452,16 @@ export interface RunEntryWire {
   readonly runId: string;
   readonly stepId: string;
   readonly state: string;
+}
+
+export interface RunUsageWire {
+  readonly status: "complete" | "partial" | "unavailable";
+  readonly inputTokens?: number | undefined;
+  readonly outputTokens?: number | undefined;
+  readonly cachedInputTokens?: number | undefined;
+  readonly cacheCreationTokens?: number | undefined;
+  readonly reasoningTokens?: number | undefined;
+  readonly totalCostUsd?: number | undefined;
 }
 
 export type RunEventWire =
@@ -440,12 +551,14 @@ export type RunEventWire =
       readonly at: string;
       readonly sessionId: string;
       readonly reason?: string | undefined;
+      readonly usage?: RunUsageWire | undefined;
     }
   | {
       readonly kind: "completed";
       readonly id: string;
       readonly at: string;
       readonly sessionId: string;
+      readonly usage?: RunUsageWire | undefined;
     }
   | {
       readonly kind: "recovery-decision";
@@ -472,6 +585,53 @@ export interface RunSummaryWire {
     readonly errorDetail?: string | undefined;
   };
   readonly events: ReadonlyArray<RunEventWire>;
+}
+
+export interface RunUsageSummaryWire {
+  readonly status: "complete" | "partial" | "unavailable";
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly totalCostUsd?: number | undefined;
+}
+
+/**
+ * Sum provider-reported usage across a run's terminal events, or undefined when
+ * no event carried any. Mirrors the server so display and ledger agree; a
+ * partially-reported sum is labelled partial, never shown as exact.
+ */
+export function runUsageFromEvents(
+  events: ReadonlyArray<RunEventWire>,
+): RunUsageSummaryWire | undefined {
+  const entries = events.flatMap((event) =>
+    (event.kind === "completed" || event.kind === "cancelled") && event.usage !== undefined
+      ? [event.usage]
+      : [],
+  );
+  if (entries.length === 0) return undefined;
+  let status: RunUsageSummaryWire["status"] = "complete";
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cachedInputTokens = 0;
+  let totalCostUsd: number | undefined;
+  for (const usage of entries) {
+    if (usage.status !== "complete") status = "partial";
+    inputTokens += usage.inputTokens ?? 0;
+    outputTokens += usage.outputTokens ?? 0;
+    cachedInputTokens += usage.cachedInputTokens ?? 0;
+    if (usage.totalCostUsd === undefined) {
+      status = "partial";
+    } else {
+      totalCostUsd = (totalCostUsd ?? 0) + usage.totalCostUsd;
+    }
+  }
+  return {
+    status,
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    ...(totalCostUsd !== undefined ? { totalCostUsd } : {}),
+  };
 }
 
 export interface VerificationEvidenceWire {
@@ -518,6 +678,25 @@ export interface MergeReadinessWire {
   readonly reasons: ReadonlyArray<string>;
 }
 
+export type BrowserCheckResultWire = "passed" | "failed" | "error" | "not-run";
+
+/** A host-owned browser check's latest result, with staleness against the diff. */
+export interface BrowserCheckSummaryWire {
+  readonly recipeId: string;
+  readonly runId: string;
+  readonly stepId: string;
+  readonly name: string;
+  readonly recipeFingerprint: string;
+  readonly result: BrowserCheckResultWire;
+  readonly stale: boolean;
+  readonly browserVersion?: string | undefined;
+  readonly capturedAt?: string | undefined;
+  readonly diffFingerprint?: string | undefined;
+  readonly failureReason?: string | undefined;
+  readonly artifacts?: ReadonlyArray<string> | undefined;
+  readonly replayRecipeFingerprint?: string | undefined;
+}
+
 export interface ReviewDetailWire {
   readonly evidence: VerificationEvidenceWire;
   readonly reviewedFiles: ReadonlyArray<ReviewedFileWire>;
@@ -529,6 +708,7 @@ export interface ReviewDetailWire {
     readonly status: string;
   }>;
   readonly mergeReadiness: MergeReadinessWire;
+  readonly browserChecks: ReadonlyArray<BrowserCheckSummaryWire>;
 }
 
 export interface DiffResultWire {
@@ -548,6 +728,7 @@ export interface ReviewDetailWire {
     readonly ready: boolean;
     readonly reasons: ReadonlyArray<string>;
   };
+  readonly browserChecks: ReadonlyArray<BrowserCheckSummaryWire>;
 }
 
 export interface DiffResultWire {

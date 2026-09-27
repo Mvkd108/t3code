@@ -10,7 +10,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { productApi, type ProductApiFailure } from "./productApi";
+import { productApi, runUsageFromEvents, type ProductApiFailure } from "./productApi";
 
 const originalFetch = globalThis.fetch;
 
@@ -65,6 +65,144 @@ describe("product API transport", () => {
     expect(failure?.status).toBe(400);
     expect(failure?.kind).toBe("product_invalid_request");
     expect(failure?.message).toContain("not part of the verified change set");
+  });
+
+  it("sends a force-terminate decision to its own endpoint", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 204 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(
+      productApi.forceTerminateRun("plan-1", "impl-0", {
+        decision: "cancelled",
+        reason: "provider silent",
+        acknowledgeProviderMayBeLive: true,
+      }),
+    ).resolves.toBeUndefined();
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toContain("/api/product/runs/plan-1/impl-0/force-terminate");
+    expect(init?.method).toBe("POST");
+  });
+
+  it("rechecks provider stop through the dedicated endpoint", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response("false", { status: 200 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    await expect(productApi.confirmProviderStop("plan-1", "impl-0")).resolves.toBe(false);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(
+      "/api/product/runs/plan-1/impl-0/provider-stop",
+    );
+  });
+
+  it("posts a framework preset request to the presets endpoint", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ presetId: "manual-parity", expectedModelCalls: 1 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(
+      productApi.instantiateFrameworkPreset({ presetId: "manual-parity" }),
+    ).resolves.toEqual({ presetId: "manual-parity", expectedModelCalls: 1 });
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toContain("/api/product/frameworks/presets");
+    expect(init?.method).toBe("POST");
+  });
+
+  it("posts a route suggestion to the routing endpoint", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ kind: "no-route", reason: "none" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(productApi.suggestRoute({ taskType: "quick-edit" })).resolves.toEqual({
+      kind: "no-route",
+      reason: "none",
+    });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toContain("/api/product/routing/suggest");
+    expect(init?.method).toBe("POST");
+  });
+
+  it("fetches the route ledger from the records endpoint", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify([{ recordId: "route-1", decisionKind: "routed" }]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(productApi.listRouteRecords()).resolves.toEqual([
+      { recordId: "route-1", decisionKind: "routed" },
+    ]);
+    const [url] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toContain("/api/product/routing/records");
+  });
+
+  it("runs a browser check by recipe id and returns its summary", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ recipeId: "recipe-1", result: "passed", stale: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(productApi.runBrowserCheck("plan-1", "impl-0", "recipe-1")).resolves.toEqual({
+      recipeId: "recipe-1",
+      result: "passed",
+      stale: false,
+    });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toContain("/api/product/runs/plan-1/impl-0/browser-checks/recipe-1/run");
+    expect(init?.method).toBe("POST");
+  });
+
+  it("sums provider usage across terminal events and flags partial data", () => {
+    const events = [
+      {
+        kind: "completed",
+        id: "e1",
+        at: "2026-09-27T00:00:00.000Z",
+        sessionId: "s",
+        usage: {
+          status: "complete",
+          inputTokens: 10,
+          outputTokens: 2,
+          cachedInputTokens: 4,
+          totalCostUsd: 0.01,
+        },
+      },
+      {
+        kind: "cancelled",
+        id: "e2",
+        at: "2026-09-27T00:00:01.000Z",
+        sessionId: "s",
+        usage: { status: "partial", inputTokens: 5, outputTokens: 1 },
+      },
+    ] as unknown as Parameters<typeof runUsageFromEvents>[0];
+    const totals = runUsageFromEvents(events);
+    expect(totals?.inputTokens).toBe(15);
+    expect(totals?.outputTokens).toBe(3);
+    expect(totals?.cachedInputTokens).toBe(4);
+    expect(totals?.totalCostUsd).toBe(0.01);
+    expect(totals?.status).toBe("partial");
+    expect(runUsageFromEvents([])).toBeUndefined();
   });
 
   it("still fails on an error status with an empty body", async () => {

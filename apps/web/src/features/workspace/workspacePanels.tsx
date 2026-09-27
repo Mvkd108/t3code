@@ -18,11 +18,13 @@ import type {
   AcceptanceGateWire,
   DiffResultWire,
   PipelineStatusWire,
+  PlanBudgetWire,
   ProjectInfoWire,
   ProjectOverviewWire,
   ReviewDetailWire,
   RunSummaryWire,
 } from "./productApi";
+import { runUsageFromEvents } from "./productApi";
 
 export interface PlanStepWire {
   readonly id: string;
@@ -113,8 +115,16 @@ export function PlanPreview({ plan, busy, onApprove, onReject, onRevise }: PlanP
         <Badge variant={stateTone(plan.approval.state)}>{stateText(plan.approval.state)}</Badge>
       </div>
       <p className="mt-1 text-xs text-muted-foreground">
-        Plan {plan.planId} — exact models are pinned; nothing runs before approval.
+        Plan {plan.planId} — {plan.steps.length} agent step
+        {plan.steps.length === 1 ? "" : "s"} will run after approval; exact models are pinned and
+        nothing runs before approval.
       </p>
+      {plan.steps.some((step) => step.roles.includes("prompt-creator")) ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          A prompt-generation step runs first; the implementer's message is composed from its
+          bounded output and pinned by content hash at dispatch.
+        </p>
+      ) : null}
       <Separator className="my-3" />
       <ol className="space-y-3">
         {plan.steps.map((step) => (
@@ -172,6 +182,88 @@ export interface RunPanelProps {
     decision: "resume" | "fail" | "complete" | "cancel",
     reason: string,
   ) => void;
+  /**
+   * Operator recovery for a run whose provider went silent and never
+   * acknowledged a cancel. Ends the run while locking its worktree, without
+   * resending anything; requires an explicit acknowledgement.
+   */
+  readonly onForceTerminate?: (
+    planId: string,
+    stepId: string,
+    decision: "cancelled" | "failed",
+    reason: string,
+  ) => void;
+  readonly onConfirmProviderStop?: (planId: string, stepId: string) => void;
+}
+
+const FORCE_TERMINATE_STATES: ReadonlySet<string> = new Set([
+  "dispatching",
+  "accepted",
+  "running",
+  "blocked-on-question",
+  "blocked-on-permission",
+]);
+
+function ForceTerminateControl({
+  planId,
+  stepId,
+  onForceTerminate,
+}: {
+  readonly planId: string;
+  readonly stepId: string;
+  readonly onForceTerminate: NonNullable<RunPanelProps["onForceTerminate"]>;
+}) {
+  const [reason, setReason] = useState("");
+  const [acknowledged, setAcknowledged] = useState(false);
+  const ready = acknowledged && reason.trim().length > 0;
+  return (
+    <div
+      className="mt-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3"
+      role="region"
+      aria-label="Force terminate a silent run"
+    >
+      <p className="text-sm">
+        If Cancel never lands because the provider went silent, force-terminating ends the run. The
+        worktree stays locked because the provider may still be writing. Use a fresh isolated
+        worktree for more work. Nothing is resent to the provider.
+      </p>
+      <label className="mt-2 block text-xs text-muted-foreground">
+        Reason (required)
+        <Input
+          className="mt-1"
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+          aria-label="Force terminate reason"
+        />
+      </label>
+      <label className="mt-2 flex items-center gap-2 text-xs">
+        <input
+          type="checkbox"
+          checked={acknowledged}
+          onChange={(event) => setAcknowledged(event.target.checked)}
+        />
+        I understand the provider session may still be running.
+      </label>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant="destructive"
+          disabled={!ready}
+          onClick={() => onForceTerminate(planId, stepId, "cancelled", reason.trim())}
+        >
+          Force terminate as cancelled
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!ready}
+          onClick={() => onForceTerminate(planId, stepId, "failed", reason.trim())}
+        >
+          Force terminate as failed
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 export interface PipelinePanelProps {
@@ -189,6 +281,8 @@ export interface ProjectsPanelProps {
   readonly busy: boolean;
   readonly onSelectProject: (projectId: string) => void;
   readonly onArchive: (worktreePath: string, archived: boolean) => void;
+  /** Open the run behind an attention item; the stalled item needs this most. */
+  readonly onOpenRun?: ((planId: string, stepId: string) => void) | undefined;
 }
 
 const attentionKindLabel: Record<string, string> = {
@@ -198,8 +292,73 @@ const attentionKindLabel: Record<string, string> = {
   "needs-recovery-decision": "Needs a recovery decision",
   "stale-evidence": "Evidence is stale",
   "acceptance-blocked": "Completed but not accepted",
+  stalled: "Run has gone silent",
   failed: "Run failed",
 };
+
+export interface ProvidersPanelProps {
+  readonly providers: ReadonlyArray<{
+    readonly instanceId: string;
+    readonly displayName: string;
+    readonly status: string;
+    readonly enabled: boolean;
+    readonly installed: boolean;
+    readonly detail?: string | undefined;
+    readonly models: ReadonlyArray<{ readonly slug: string; readonly available: boolean }>;
+  }>;
+}
+
+function providerTone(
+  status: string,
+): "default" | "success" | "warning" | "destructive" | "info" | "outline" {
+  if (status === "ready") return "success";
+  if (status === "error") return "destructive";
+  if (status === "warning") return "warning";
+  if (status === "disabled") return "outline";
+  return "default";
+}
+
+/**
+ * Provider diagnostics: built for first-run troubleshooting. Each provider
+ * shows its live status, its available model count, and — when the host has
+ * one — the actionable diagnostic rather than an opaque failure.
+ */
+export function ProvidersPanel({ providers }: ProvidersPanelProps) {
+  return (
+    <section
+      aria-label="Provider diagnostics"
+      className="rounded-lg border border-border bg-card p-4"
+    >
+      <h2 className="text-sm font-medium">Providers</h2>
+      {providers.length === 0 ? (
+        <p className="mt-2 text-sm text-muted-foreground">No providers discovered yet.</p>
+      ) : (
+        <ul className="mt-2 space-y-2">
+          {providers.map((provider) => {
+            const availableModels = provider.models.filter((model) => model.available).length;
+            return (
+              <li key={provider.instanceId} className="rounded-md border border-border p-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">{provider.displayName}</span>
+                  <Badge variant={providerTone(provider.status)}>{provider.status}</Badge>
+                  <span className="text-xs text-muted-foreground">
+                    {availableModels} model{availableModels === 1 ? "" : "s"} available
+                  </span>
+                </div>
+                {!provider.enabled ? (
+                  <p className="mt-1 text-xs text-muted-foreground">Disabled in settings.</p>
+                ) : null}
+                {provider.detail ? (
+                  <p className="mt-1 text-xs text-destructive-foreground">{provider.detail}</p>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 export function ProjectsPanel({
   projects,
@@ -208,6 +367,7 @@ export function ProjectsPanel({
   busy,
   onSelectProject,
   onArchive,
+  onOpenRun,
 }: ProjectsPanelProps) {
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(14rem,20rem)_1fr]" aria-live="polite">
@@ -266,6 +426,16 @@ export function ProjectsPanel({
                       ) : null}
                       {item.detail ? (
                         <span className="text-xs text-muted-foreground">{item.detail}</span>
+                      ) : null}
+                      {onOpenRun && item.stepId ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="ml-auto"
+                          onClick={() => onOpenRun(item.planId, item.stepId!)}
+                        >
+                          Open run
+                        </Button>
                       ) : null}
                     </li>
                   ))}
@@ -416,11 +586,19 @@ export function PipelinePanel({ plan, pipeline, busy, onResume, onCancel }: Pipe
   );
 }
 
-export function RunPanel({ run, onAnswer, onCancel, onRecover }: RunPanelProps) {
+export function RunPanel({
+  run,
+  onAnswer,
+  onCancel,
+  onRecover,
+  onForceTerminate,
+  onConfirmProviderStop,
+}: RunPanelProps) {
   const activeQuestions =
     run?.events.filter(
       (event) => event.kind === "question" || event.kind === "permission-request",
     ) ?? [];
+  const usage = run ? runUsageFromEvents(run.events) : undefined;
   if (!run) {
     return (
       <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
@@ -448,6 +626,29 @@ export function RunPanel({ run, onAnswer, onCancel, onRecover }: RunPanelProps) 
       </div>
       {run.run.errorDetail ? (
         <p className="mt-2 text-sm text-destructive-foreground">{run.run.errorDetail}</p>
+      ) : null}
+      {usage ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          Usage: {usage.inputTokens} in / {usage.outputTokens} out
+          {usage.cachedInputTokens > 0 ? ` · ${usage.cachedInputTokens} cached` : ""}
+          {usage.totalCostUsd !== undefined ? ` · $${usage.totalCostUsd.toFixed(4)}` : ""}
+          {usage.status !== "complete" ? " · partial (provider did not report everything)" : ""}
+        </p>
+      ) : run.run.state === "completed" || run.run.state === "cancelled" ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          Usage: the provider reported no token counts for this run.
+        </p>
+      ) : null}
+      {onConfirmProviderStop &&
+      run.run.errorDetail?.includes("provider stop unconfirmed, worktree remains locked") ? (
+        <Button
+          className="mt-2"
+          size="sm"
+          variant="secondary"
+          onClick={() => onConfirmProviderStop(run.run.planId, run.run.stepId)}
+        >
+          Recheck provider and unlock if stopped
+        </Button>
       ) : null}
       {run.run.state === "needs-recovery-decision" ? (
         <div
@@ -502,6 +703,13 @@ export function RunPanel({ run, onAnswer, onCancel, onRecover }: RunPanelProps) 
             </Button>
           </div>
         </div>
+      ) : null}
+      {onForceTerminate && FORCE_TERMINATE_STATES.has(run.run.state) ? (
+        <ForceTerminateControl
+          planId={run.run.planId}
+          stepId={run.run.stepId}
+          onForceTerminate={onForceTerminate}
+        />
       ) : null}
       <Separator className="my-3" />
       <div className="space-y-1">
@@ -567,6 +775,82 @@ export function RunPanel({ run, onAnswer, onCancel, onRecover }: RunPanelProps) 
               </div>
             );
           })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export interface BudgetPanelProps {
+  readonly planId: string;
+  readonly budget: PlanBudgetWire | null;
+  /** Grant the operator's approval to exceed the ceiling. */
+  readonly onGrantOverride: (reason: string) => void;
+}
+
+/**
+ * The plan's execution ceiling and what has actually run against it. Exceeding
+ * it is a deliberate operator decision, recorded with a reason, never a silent
+ * bypass.
+ */
+export function BudgetPanel({ planId, budget, onGrantOverride }: BudgetPanelProps) {
+  const [reason, setReason] = useState("");
+  if (!budget || budget.budget === undefined) {
+    return (
+      <div className="mt-4 rounded-lg border border-border bg-card p-4">
+        <h3 className="text-sm font-medium">Execution budget</h3>
+        <p className="mt-1 text-xs text-muted-foreground">
+          No ceiling set for {planId}. Dispatch is not bounded by a budget.
+        </p>
+      </div>
+    );
+  }
+  const ceiling = budget.budget;
+  const blockedByCalls =
+    ceiling.maxAgentCalls !== undefined && budget.dispatchedCalls >= ceiling.maxAgentCalls;
+  const blockedByCost =
+    ceiling.maxCostUsd !== undefined &&
+    budget.reportedCostUsd !== undefined &&
+    budget.reportedCostUsd >= ceiling.maxCostUsd;
+  const exceeded = blockedByCalls || blockedByCost;
+  return (
+    <div className="mt-4 rounded-lg border border-border bg-card p-4" aria-live="polite">
+      <h3 className="text-sm font-medium">Execution budget</h3>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Ceiling:{" "}
+        {ceiling.maxAgentCalls !== undefined
+          ? `${ceiling.maxAgentCalls} agent calls`
+          : "no call limit"}
+        {ceiling.maxCostUsd !== undefined ? ` · $${ceiling.maxCostUsd} reported cost` : ""}. Spent:{" "}
+        {budget.dispatchedCalls} calls
+        {budget.reportedCostUsd !== undefined
+          ? ` · $${budget.reportedCostUsd.toFixed(4)}`
+          : " · cost not reported"}
+        .
+      </p>
+      {budget.override ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Exceeding approved by {budget.override.grantedBy ?? "operator"} at{" "}
+          {budget.override.grantedAt}: {budget.override.reason}
+        </p>
+      ) : exceeded ? (
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <label className="text-xs text-muted-foreground">
+            Reason to exceed the ceiling
+            <Input
+              className="mt-1"
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+            />
+          </label>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={reason.trim().length === 0}
+            onClick={() => onGrantOverride(reason.trim())}
+          >
+            Approve exceeding
+          </Button>
         </div>
       ) : null}
     </div>

@@ -31,18 +31,28 @@ import {
   type ConversationResultWire,
   type ConversationViewWire,
   type PipelineStatusWire,
+  type PlanBudgetWire,
   type ProjectInfoWire,
   type ProjectOverviewWire,
   type ProviderWire,
   type RunEntryWire,
   type RunHistoryEntryWire,
+  type PlanWire,
   type RunSummaryWire,
   type VerificationEvidenceWire,
 } from "./productApi";
+import { FrameworkBuilderPanel } from "./frameworkBuilder";
 import { useAdaptiveWorkspace } from "./adaptiveWorkspaceState";
 import { ReviewDetailPanel } from "./reviewDetailPanel";
 import { useReviewDetail } from "./reviewDetailState";
-import { PipelinePanel, PlanPreview, ProjectsPanel, RunPanel } from "./workspacePanels";
+import {
+  BudgetPanel,
+  PipelinePanel,
+  PlanPreview,
+  ProjectsPanel,
+  ProvidersPanel,
+  RunPanel,
+} from "./workspacePanels";
 // `DraftPlanWire` is a type. Importing or re-exporting it in a value position
 // compiles but throws at runtime in the browser, because the emitted module has
 // no such export — which is what kept this route from ever loading.
@@ -60,7 +70,7 @@ export type {
   PlanStepWire,
 } from "./workspacePanels";
 
-type Tab = "workspace" | "projects" | "command" | "plan" | "run" | "verify";
+type Tab = "workspace" | "projects" | "command" | "frameworks" | "plan" | "run" | "verify";
 
 function messageOf(cause: unknown): string {
   if (typeof cause === "object" && cause !== null && "message" in cause) {
@@ -80,9 +90,14 @@ export function WorkspacePage() {
   const [lastResult, setLastResult] = useState<ConversationResultWire | null>(null);
   const [runs, setRuns] = useState<ReadonlyArray<RunEntryWire>>([]);
   const [runDetail, setRunDetail] = useState<RunSummaryWire | null>(null);
+  const [planBudget, setPlanBudget] = useState<PlanBudgetWire | null>(null);
   const [evidence, setEvidence] = useState<VerificationEvidenceWire | null>(null);
   const [pipeline, setPipeline] = useState<PipelineStatusWire | null>(null);
   const [runHistory, setRunHistory] = useState<ReadonlyArray<RunHistoryEntryWire>>([]);
+  const [builtPlan, setBuiltPlan] = useState<{
+    readonly plan: PlanWire;
+    readonly fingerprint: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const { selectedProjectId, projects, selectProject } = adaptive;
@@ -143,6 +158,36 @@ export function WorkspacePage() {
     return () => window.clearInterval(timer);
   }, [refreshRuns]);
 
+  const refreshPlanBudget = useCallback(async (planId: string | null) => {
+    if (!planId) {
+      setPlanBudget(null);
+      return;
+    }
+    try {
+      setPlanBudget(await productApi.planBudget(planId));
+    } catch {
+      setPlanBudget(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshPlanBudget(runDetail?.run.planId ?? null);
+  }, [runDetail?.run.planId, refreshPlanBudget]);
+
+  const grantBudgetOverride = async (reason: string) => {
+    if (!runDetail) return;
+    setBusy(true);
+    try {
+      await productApi.grantBudgetOverride(runDetail.run.planId, {
+        reason,
+        grantedBy: "operator",
+      });
+      await refreshPlanBudget(runDetail.run.planId);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const askCoordinator = async () => {
     if (!objective.trim() || !model) return;
     setBusy(true);
@@ -176,7 +221,7 @@ export function WorkspacePage() {
       await productApi.saveApproval(planId, {
         state: "approved",
         approvedBy: "operator",
-        planFingerprint: lastResult?.draftPlanFingerprint,
+        planFingerprint: builtPlan?.fingerprint ?? lastResult?.draftPlanFingerprint,
       });
       setTab("run");
     } catch (cause) {
@@ -264,6 +309,56 @@ export function WorkspacePage() {
     try {
       await productApi.decideRecovery(planId, stepId, { decision, reason });
       await refreshRuns();
+      setRunDetail(await productApi.getRun(planId, stepId));
+    } catch (cause) {
+      reportError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const forceTerminate = async (
+    planId: string,
+    stepId: string,
+    decision: "cancelled" | "failed",
+    reason: string,
+  ) => {
+    setBusy(true);
+    try {
+      await productApi.forceTerminateRun(planId, stepId, {
+        decision,
+        reason,
+        acknowledgeProviderMayBeLive: true,
+      });
+      await refreshRuns();
+      setRunDetail(await productApi.getRun(planId, stepId));
+    } catch (cause) {
+      reportError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmProviderStop = async (planId: string, stepId: string) => {
+    setBusy(true);
+    try {
+      const released = await productApi.confirmProviderStop(planId, stepId);
+      await refreshRuns();
+      setRunDetail(await productApi.getRun(planId, stepId));
+      if (!released)
+        adaptive.announce.error("Provider stop is not confirmed. The worktree remains locked.");
+    } catch (cause) {
+      reportError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openRun = async (planId: string, stepId: string) => {
+    setBusy(true);
+    try {
+      setRunDetail(await productApi.getRun(planId, stepId));
+      setTab("run");
     } catch (cause) {
       reportError(cause);
     } finally {
@@ -308,9 +403,10 @@ export function WorkspacePage() {
   };
 
   const draftPlan = useMemo<DraftPlanWire | undefined>(() => {
+    if (builtPlan) return builtPlan.plan as unknown as DraftPlanWire;
     if (!lastResult?.draftPlan) return undefined;
     return lastResult.draftPlan as unknown as DraftPlanWire;
-  }, [lastResult]);
+  }, [lastResult, builtPlan]);
 
   useEffect(() => {
     if (draftPlan?.planId) void refreshPipeline(draftPlan.planId);
@@ -416,6 +512,7 @@ export function WorkspacePage() {
             [
               ["workspace", "Workspace"],
               ["command", "Command"],
+              ["frameworks", "Frameworks"],
               ["plan", "Plan"],
               ["run", "Run"],
               ["verify", "Verify"],
@@ -548,6 +645,7 @@ export function WorkspacePage() {
                     : productApi.restoreWorktree(adaptive.overview.projectId, worktreePath)
                 ).then(() => void adaptive.refreshProjectOverview());
               }}
+              onOpenRun={(planId, stepId) => void openRun(planId, stepId)}
             />
           </section>
         ) : null}
@@ -628,6 +726,21 @@ export function WorkspacePage() {
               </div>
             ) : null}
           </section>
+        ) : null}
+
+        {tab === "frameworks" ? (
+          <div className="space-y-4">
+            <ProvidersPanel providers={providers} />
+            <FrameworkBuilderPanel
+              providers={providers}
+              projectId={selectedProjectId}
+              onPlanBuilt={(plan, fingerprint) => {
+                setBuiltPlan({ plan, fingerprint });
+                setTab("plan");
+              }}
+              onError={reportError}
+            />
+          </div>
         ) : null}
 
         {tab === "plan" ? (
@@ -728,8 +841,19 @@ export function WorkspacePage() {
                 onRecover={(planId, stepId, decision, reason) =>
                   void decideRecovery(planId, stepId, decision, reason)
                 }
+                onForceTerminate={(planId, stepId, decision, reason) =>
+                  void forceTerminate(planId, stepId, decision, reason)
+                }
+                onConfirmProviderStop={(planId, stepId) => void confirmProviderStop(planId, stepId)}
               />
             </div>
+            {runDetail ? (
+              <BudgetPanel
+                planId={runDetail.run.planId}
+                budget={planBudget}
+                onGrantOverride={(reason) => void grantBudgetOverride(reason)}
+              />
+            ) : null}
             {runHistory.length > 0 ? (
               <div className="mt-4 rounded-lg border border-border bg-card p-4">
                 <h3 className="text-sm font-medium">Run history</h3>
@@ -835,6 +959,12 @@ function ReviewSection({
       detail={detail}
       onVerify={onVerify}
       onAccept={onAccept}
+      onRunBrowserCheck={(recipeId) => {
+        void productApi
+          .runBrowserCheck(runDetail.run.planId, runDetail.run.stepId, recipeId)
+          .then(() => detail.refresh())
+          .catch(() => detail.refresh());
+      }}
     />
   );
 }

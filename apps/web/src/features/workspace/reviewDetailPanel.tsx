@@ -29,6 +29,8 @@ export interface ReviewDetailPanelProps {
   /** Re-runs host verification against Git; a refresh alone only re-reads. */
   readonly onVerify: () => void;
   readonly onAccept: (accepted: boolean) => void;
+  /** Run one host-owned browser check; the page refreshes the detail after. */
+  readonly onRunBrowserCheck?: ((recipeId: string) => void) | undefined;
 }
 
 const runStateLabel: Record<string, string> = {
@@ -50,6 +52,17 @@ function checkTone(state: string): "success" | "destructive" | "warning" | "info
   if (state === "failed") return "destructive";
   if (state === "stale" || state === "not run" || state === "timed out") return "warning";
   if (state === "running") return "info";
+  return "outline";
+}
+
+/** A browser check informs review: stale or not-run reads as a warning, not a pass. */
+function browserCheckTone(
+  result: string,
+  stale: boolean,
+): "success" | "destructive" | "warning" | "info" | "outline" {
+  if (stale || result === "not-run") return "warning";
+  if (result === "passed") return "success";
+  if (result === "failed" || result === "error") return "destructive";
   return "outline";
 }
 
@@ -82,6 +95,7 @@ export function ReviewDetailPanel({
   detail,
   onVerify,
   onAccept,
+  onRunBrowserCheck,
 }: ReviewDetailPanelProps) {
   const [page, setPage] = useState(0);
   const [showFullDiff, setShowFullDiff] = useState(false);
@@ -97,6 +111,7 @@ export function ReviewDetailPanel({
   );
 
   const mergeReadiness = detail.review?.mergeReadiness;
+  const browserChecks = detail.review?.browserChecks ?? [];
   const selectedDiff = detail.selectedFile
     ? (detail.diffByFile[detail.selectedFile] ?? null)
     : null;
@@ -484,6 +499,48 @@ export function ReviewDetailPanel({
               ) : null}
             </div>
           ) : null}
+        </div>
+
+        <div className="rounded-lg border border-border bg-card p-3 lg:col-span-2">
+          <div className="flex items-center justify-between text-sm font-medium">
+            <span>Browser checks</span>
+            <span className="text-xs text-muted-foreground">
+              {browserChecks.length} check{browserChecks.length === 1 ? "" : "s"} · informs review
+              only
+            </span>
+          </div>
+          <div className="mt-2 space-y-1">
+            {browserChecks.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                No browser checks saved for this step.
+              </p>
+            ) : (
+              browserChecks.map((check) => (
+                <div key={check.recipeId} className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge variant={browserCheckTone(check.result, check.stale)}>
+                    {check.stale ? "stale" : check.result === "not-run" ? "not run" : check.result}
+                  </Badge>
+                  <span>{check.name}</span>
+                  {check.replayRecipeFingerprint !== undefined ? (
+                    <span className="text-muted-foreground">replayed, no browser run</span>
+                  ) : null}
+                  {check.failureReason !== undefined ? (
+                    <span className="text-muted-foreground">{check.failureReason}</span>
+                  ) : null}
+                  {onRunBrowserCheck !== undefined ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="ml-auto"
+                      onClick={() => onRunBrowserCheck(check.recipeId)}
+                    >
+                      Run
+                    </Button>
+                  ) : null}
+                </div>
+              ))
+            )}
+          </div>
         </div>
 
         <div className="rounded-lg border border-border bg-card p-3">

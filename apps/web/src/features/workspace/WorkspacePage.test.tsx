@@ -14,7 +14,8 @@ import {
   RunPanel,
   type PlanPreviewProps,
 } from "./WorkspacePage";
-import type { RunSummaryWire } from "./productApi";
+import { ProvidersPanel } from "./workspacePanels";
+import type { ProjectOverviewWire, RunSummaryWire } from "./productApi";
 
 const plan = {
   planId: "plan-1",
@@ -53,6 +54,34 @@ describe("PlanPreview", () => {
     expect(markup).toContain("fictional-orbit/orbit-nova-9");
     expect(markup).toContain("git-status");
     expect(markup).toContain("Awaiting approval");
+    expect(markup).toContain("1 agent step");
+  });
+
+  it("discloses a derived implementer message when a prompt step is present", () => {
+    const withPrompt = {
+      ...plan,
+      steps: [
+        {
+          id: "prompt",
+          objective: "produce a prompt",
+          roles: ["prompt-creator"],
+          dependencies: [],
+          target: plan.steps[0]!.target,
+        },
+        ...plan.steps,
+      ],
+    } as unknown as PlanPreviewProps["plan"];
+    const markup = renderToStaticMarkup(
+      <PlanPreview
+        plan={withPrompt}
+        busy={false}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onRevise={vi.fn()}
+      />,
+    );
+    expect(markup).toContain("pinned by content hash at dispatch");
+    expect(markup).toContain("2 agent steps");
   });
 
   it("never implies the plan is approved while it is a draft", () => {
@@ -67,6 +96,65 @@ describe("PlanPreview", () => {
       />,
     );
     expect(markup.toLowerCase()).not.toContain("approved");
+  });
+});
+
+describe("ProjectsPanel", () => {
+  it("labels a stalled run and offers to open it", () => {
+    const overview = {
+      projectId: "project-1",
+      workspaceRoot: "C:/repo",
+      worktrees: [],
+      runs: [],
+      attention: [{ kind: "stalled", planId: "plan-1", stepId: "impl-0", detail: "silent for 4m" }],
+    } as unknown as ProjectOverviewWire;
+    const markup = renderToStaticMarkup(
+      <ProjectsPanel
+        projects={[{ projectId: "project-1", workspaceRoot: "C:/repo" }]}
+        selectedProjectId="project-1"
+        overview={overview}
+        busy={false}
+        onSelectProject={vi.fn()}
+        onArchive={vi.fn()}
+        onOpenRun={vi.fn()}
+      />,
+    );
+    expect(markup).toContain("Run has gone silent");
+    expect(markup).toContain("Open run");
+    expect(markup).toContain("silent for 4m");
+  });
+});
+
+describe("ProvidersPanel", () => {
+  it("shows provider status, model count, and the actionable diagnostic", () => {
+    const markup = renderToStaticMarkup(
+      <ProvidersPanel
+        providers={[
+          {
+            instanceId: "codex",
+            displayName: "Codex",
+            status: "error",
+            enabled: true,
+            installed: true,
+            detail: "~/.codex/config.toml:8: unknown variant 'default'",
+            models: [{ slug: "gpt-5.3-codex", available: true }],
+          },
+          {
+            instanceId: "cursor",
+            displayName: "Cursor",
+            status: "disabled",
+            enabled: false,
+            installed: false,
+            models: [],
+          },
+        ]}
+      />,
+    );
+    expect(markup).toContain("Codex");
+    expect(markup).toContain("error");
+    expect(markup).toContain("config.toml");
+    expect(markup).toContain("1 model available");
+    expect(markup).toContain("Disabled in settings.");
   });
 });
 
@@ -136,6 +224,52 @@ describe("RunPanel", () => {
     expect(markup).toContain("will not resend");
     expect(markup).toContain("Confirm delivered, continue");
     expect(markup).toContain("Mark failed");
+  });
+
+  it("offers a force-terminate control for a silent running run", () => {
+    const runningRun = { ...run, run: { ...run.run, state: "running" } };
+    const markup = renderToStaticMarkup(
+      <RunPanel
+        run={runningRun}
+        onAnswer={vi.fn()}
+        onCancel={vi.fn()}
+        onRecover={vi.fn()}
+        onForceTerminate={vi.fn()}
+      />,
+    );
+    expect(markup).toContain("Force terminate a silent run");
+    expect(markup).toContain("may still be running");
+    expect(markup).toContain("worktree stays locked");
+    expect(markup).toContain("Force terminate as cancelled");
+  });
+
+  it("does not offer force-terminate when no handler is wired", () => {
+    const runningRun = { ...run, run: { ...run.run, state: "running" } };
+    const markup = renderToStaticMarkup(
+      <RunPanel run={runningRun} onAnswer={vi.fn()} onCancel={vi.fn()} onRecover={vi.fn()} />,
+    );
+    expect(markup).not.toContain("Force terminate a silent run");
+  });
+
+  it("offers a provider-stop recheck for a quarantined worktree", () => {
+    const quarantinedRun = {
+      ...run,
+      run: {
+        ...run.run,
+        state: "cancelled",
+        errorDetail: "provider stop unconfirmed, worktree remains locked",
+      },
+    };
+    const markup = renderToStaticMarkup(
+      <RunPanel
+        run={quarantinedRun}
+        onAnswer={vi.fn()}
+        onCancel={vi.fn()}
+        onRecover={vi.fn()}
+        onConfirmProviderStop={vi.fn()}
+      />,
+    );
+    expect(markup).toContain("Recheck provider and unlock if stopped");
   });
 
   it("lists every question of a multi-question request", () => {
