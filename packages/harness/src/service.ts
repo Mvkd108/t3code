@@ -33,6 +33,13 @@ export interface HarnessCapabilities {
 export interface ModelSelection {
   readonly providerInstanceId: string;
   readonly providerModelId: string;
+  /**
+   * Provider reasoning/effort option id, when the model supports it. Providers
+   * expose their accepted settings through `supportedReasoningSettings`; an
+   * unsupported value is the provider's error to report, never silently
+   * dropped.
+   */
+  readonly reasoning?: string | undefined;
 }
 
 export interface CreateSessionInput {

@@ -17,6 +17,7 @@ import {
   makeFakeHarness,
   makeFakeHarnessState,
   modelExistsInCatalogue,
+  summarizeRunUsage,
 } from "./index.ts";
 
 const catalogue = [
@@ -110,3 +111,43 @@ it("the fake harness streams the scripted normalized events and records calls", 
     assert.equal(state.calls.sendMessage.length, 1);
     assert.equal(state.calls.sendMessage[0]!.message, "implement");
   }));
+
+it("summarizeRunUsage sums terminal-event usage and is honest about partial data", () => {
+  const events: ReadonlyArray<NormalizedEvent> = [
+    {
+      kind: "completed",
+      id: "ev-1",
+      at: "2026-09-27T00:00:00.000Z",
+      sessionId: "s1",
+      usage: {
+        status: "complete",
+        inputTokens: 100,
+        outputTokens: 20,
+        cachedInputTokens: 40,
+        totalCostUsd: 0.01,
+      },
+    },
+    {
+      kind: "cancelled",
+      id: "ev-2",
+      at: "2026-09-27T00:00:01.000Z",
+      sessionId: "s1",
+      usage: { status: "partial", inputTokens: 50, outputTokens: 5 },
+    },
+  ];
+  const totals = summarizeRunUsage(events);
+  assert.equal(totals?.inputTokens, 150);
+  assert.equal(totals?.outputTokens, 25);
+  assert.equal(totals?.cachedInputTokens, 40);
+  assert.equal(totals?.totalCostUsd, 0.01);
+  // Missing cost/token detail makes the whole total partial, never exact.
+  assert.equal(totals?.status, "partial");
+
+  // No usage anywhere yields undefined, not a zeroed total.
+  assert.equal(
+    summarizeRunUsage([
+      { kind: "completed", id: "ev-3", at: "2026-09-27T00:00:02.000Z", sessionId: "s1" },
+    ]),
+    undefined,
+  );
+});

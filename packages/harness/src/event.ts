@@ -6,6 +6,25 @@
  * translation layer keeps them in provider-owned stores.
  */
 
+/**
+ * Provider-reported usage for one turn, at the provider-neutral boundary.
+ *
+ * It is honest about absence: `status` says how much the provider actually
+ * reported, and every count is optional. A provider that reports no usage yields
+ * an event with no `usage`, never a fabricated zero. `totalCostUsd` is set only
+ * when the provider reports cost itself; the product never prices tokens it did
+ * not measure.
+ */
+export interface NormalizedUsage {
+  readonly status: "complete" | "partial" | "unavailable";
+  readonly inputTokens?: number | undefined;
+  readonly outputTokens?: number | undefined;
+  readonly cachedInputTokens?: number | undefined;
+  readonly cacheCreationTokens?: number | undefined;
+  readonly reasoningTokens?: number | undefined;
+  readonly totalCostUsd?: number | undefined;
+}
+
 export type NormalizedEvent =
   | {
       readonly kind: "session-created";
@@ -99,12 +118,14 @@ export type NormalizedEvent =
       readonly at: string;
       readonly sessionId: string;
       readonly reason?: string | undefined;
+      readonly usage?: NormalizedUsage | undefined;
     }
   | {
       readonly kind: "completed";
       readonly id: string;
       readonly at: string;
       readonly sessionId: string;
+      readonly usage?: NormalizedUsage | undefined;
     }
   | {
       readonly kind: "recovery-decision";
@@ -114,3 +135,59 @@ export type NormalizedEvent =
       readonly decision: "resume" | "fail" | "complete" | "cancel";
       readonly reason: string;
     };
+
+/** Summed usage across a run's terminal events. */
+export interface RunUsageTotals {
+  readonly status: "complete" | "partial" | "unavailable";
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly reasoningTokens: number;
+  readonly totalCostUsd?: number | undefined;
+}
+
+/**
+ * Sum the provider-reported usage over a run's events, or undefined when no
+ * terminal event carried any. A provider that reported only partial usage makes
+ * the whole total `partial`, so a UI can never present a partial sum as exact.
+ */
+export function summarizeRunUsage(
+  events: ReadonlyArray<NormalizedEvent>,
+): RunUsageTotals | undefined {
+  const entries = events.flatMap((event) =>
+    (event.kind === "completed" || event.kind === "cancelled") && event.usage !== undefined
+      ? [event.usage]
+      : [],
+  );
+  if (entries.length === 0) return undefined;
+  let status: RunUsageTotals["status"] = "complete";
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cachedInputTokens = 0;
+  let cacheCreationTokens = 0;
+  let reasoningTokens = 0;
+  let totalCostUsd: number | undefined;
+  for (const usage of entries) {
+    if (usage.status !== "complete") status = "partial";
+    inputTokens += usage.inputTokens ?? 0;
+    outputTokens += usage.outputTokens ?? 0;
+    cachedInputTokens += usage.cachedInputTokens ?? 0;
+    cacheCreationTokens += usage.cacheCreationTokens ?? 0;
+    reasoningTokens += usage.reasoningTokens ?? 0;
+    if (usage.totalCostUsd === undefined) {
+      status = "partial";
+    } else {
+      totalCostUsd = (totalCostUsd ?? 0) + usage.totalCostUsd;
+    }
+  }
+  return {
+    status,
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    cacheCreationTokens,
+    reasoningTokens,
+    ...(totalCostUsd !== undefined ? { totalCostUsd } : {}),
+  };
+}

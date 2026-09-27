@@ -161,6 +161,9 @@ const makeT3Harness = Effect.gen(function* () {
           modelSelection: {
             instanceId: ProviderInstanceId.make(input.model.providerInstanceId),
             model: input.model.providerModelId,
+            ...(input.model.reasoning !== undefined
+              ? { options: [{ id: "reasoningEffort", value: input.model.reasoning }] }
+              : {}),
           },
           runtimeMode: "approval-required",
           interactionMode: "default",

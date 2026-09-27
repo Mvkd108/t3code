@@ -18,6 +18,7 @@ import type {
 import { isProviderAvailable } from "@t3tools/contracts";
 import type {
   NormalizedEvent,
+  NormalizedUsage,
   PendingPermissionRequest,
   PendingQuestion,
   Provider,
@@ -27,6 +28,43 @@ import type {
   TurnOutcome,
 } from "@review-workspace-next/harness";
 import type { HarnessSessionSnapshot } from "@review-workspace-next/harness";
+
+/**
+ * Translate provider token usage into the provider-neutral shape. A provider
+ * that reports no usage yields undefined, never a fabricated zero.
+ */
+function normalizedUsage(
+  tokenUsage:
+    | {
+        readonly usageStatus: "complete" | "partial" | "unavailable";
+        readonly inputTokens?: number | undefined;
+        readonly outputTokens?: number | undefined;
+        readonly cachedInputTokens?: number | undefined;
+        readonly cacheCreationTokens?: number | undefined;
+        readonly reasoningTokens?: number | undefined;
+      }
+    | undefined,
+  totalCostUsd: number | undefined,
+): NormalizedUsage | undefined {
+  if (tokenUsage === undefined) {
+    return totalCostUsd === undefined ? undefined : { status: "partial", totalCostUsd };
+  }
+  return {
+    status: tokenUsage.usageStatus,
+    ...(tokenUsage.inputTokens !== undefined ? { inputTokens: tokenUsage.inputTokens } : {}),
+    ...(tokenUsage.outputTokens !== undefined ? { outputTokens: tokenUsage.outputTokens } : {}),
+    ...(tokenUsage.cachedInputTokens !== undefined
+      ? { cachedInputTokens: tokenUsage.cachedInputTokens }
+      : {}),
+    ...(tokenUsage.cacheCreationTokens !== undefined
+      ? { cacheCreationTokens: tokenUsage.cacheCreationTokens }
+      : {}),
+    ...(tokenUsage.reasoningTokens !== undefined
+      ? { reasoningTokens: tokenUsage.reasoningTokens }
+      : {}),
+    ...(totalCostUsd !== undefined ? { totalCostUsd } : {}),
+  };
+}
 
 const REASONING_OPTION_ID = "reasoningEffort";
 
@@ -310,9 +348,16 @@ export function normalizeProviderRuntimeEvent(event: ProviderRuntimeEvent): Norm
         tone: "info",
       };
     case "turn.completed": {
+      const usage = normalizedUsage(event.payload.tokenUsage, event.payload.totalCostUsd);
       switch (event.payload.state) {
         case "completed":
-          return { kind: "completed", id: `completed:${eventId}`, at, sessionId };
+          return {
+            kind: "completed",
+            id: `completed:${eventId}`,
+            at,
+            sessionId,
+            ...(usage !== undefined ? { usage } : {}),
+          };
         case "failed":
           return {
             kind: "failed",
@@ -323,18 +368,27 @@ export function normalizeProviderRuntimeEvent(event: ProviderRuntimeEvent): Norm
           };
         case "interrupted":
         case "cancelled":
-          return { kind: "cancelled", id: `cancelled:${eventId}`, at, sessionId };
+          return {
+            kind: "cancelled",
+            id: `cancelled:${eventId}`,
+            at,
+            sessionId,
+            ...(usage !== undefined ? { usage } : {}),
+          };
       }
       break;
     }
-    case "turn.aborted":
+    case "turn.aborted": {
+      const usage = normalizedUsage(event.payload.tokenUsage, undefined);
       return {
         kind: "cancelled",
         id: `cancelled:${eventId}`,
         at,
         sessionId,
         reason: event.payload.reason,
+        ...(usage !== undefined ? { usage } : {}),
       };
+    }
     case "content.delta": {
       if (event.payload.streamKind !== "assistant_text") return null;
       return {

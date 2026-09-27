@@ -172,6 +172,38 @@ it("normalizes T3 runtime events into distinct product events", () => {
   );
   assert.equal(cancelled?.kind, "cancelled");
 
+  // Provider-reported token usage reaches the normalized event; a turn that
+  // reports none carries none, never a fabricated zero.
+  const withUsage = normalizeProviderRuntimeEvent(
+    runtimeEvent({
+      type: "turn.completed",
+      payload: {
+        state: "completed",
+        totalCostUsd: 0.12,
+        tokenUsage: {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          inputTokens: 1000,
+          outputTokens: 250,
+          cachedInputTokens: 400,
+          hasSubagents: false,
+        },
+      },
+    }),
+  );
+  assert.equal(withUsage?.kind, "completed");
+  if (withUsage?.kind === "completed") {
+    assert.equal(withUsage.usage?.status, "complete");
+    assert.equal(withUsage.usage?.inputTokens, 1000);
+    assert.equal(withUsage.usage?.outputTokens, 250);
+    assert.equal(withUsage.usage?.cachedInputTokens, 400);
+    assert.equal(withUsage.usage?.totalCostUsd, 0.12);
+  }
+  const noUsage = normalizeProviderRuntimeEvent(
+    runtimeEvent({ type: "turn.completed", payload: { state: "completed" } }),
+  );
+  assert.equal(noUsage?.kind === "completed" ? noUsage.usage : "missing", undefined);
+
   const question = normalizeProviderRuntimeEvent(
     runtimeEvent({
       type: "user-input.requested",
