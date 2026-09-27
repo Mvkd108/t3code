@@ -586,6 +586,94 @@ it.effect("a pre-delivery session failure is durable and releases the lease", ()
   ),
 );
 
+it.effect("a failed linked run records the route outcome in the ledger", () =>
+  withRun(
+    (_state) =>
+      Effect.gen(function* () {
+        const store = yield* ProductStore;
+        const run = yield* ProductRun;
+        const base = approvedPlan();
+        // The route id is provenance only; the approval fingerprint is unchanged.
+        const plan = { ...base.plan, routeRecordId: "route-fail-1" };
+        yield* seed(store, plan, base.approvalRecord);
+        yield* store.appendRouteRecord({
+          recordId: "route-fail-1",
+          taskType: "quick-edit",
+          decisionKind: "routed",
+          frameworkId: "framework-x",
+          reason: "deterministic route for quick-edit",
+          createdAt: NOW,
+        });
+        const outcome = yield* Effect.exit(
+          run.startRun({
+            planId: "plan-1",
+            stepId: "impl-0",
+            commandId: "cmd-1",
+            projectId: PROJECT_ID,
+            now: NOW,
+          }),
+        );
+        assert.equal(failureKind(outcome), "harness-failed");
+        const records = yield* store.listRouteRecords(10);
+        const linked = records.find((record) => record.recordId === "route-fail-1");
+        assert.equal(linked?.outcome, "failed");
+        assert.equal(linked?.agentCalls, 1);
+      }),
+    { failSessionCreation: true },
+  ),
+);
+
+it.effect("a plan's call ceiling refuses an extra dispatch until an override is granted", () =>
+  withRun((_state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const base = approvedPlan({
+        extraSteps: [{ id: "impl-1", objective: "second independent change", dependencies: [] }],
+      });
+      const plan = { ...base.plan, budget: { maxAgentCalls: 1 } };
+      // The budget is part of what was approved, so the fingerprint pins it.
+      const approvalRecord = {
+        ...base.approvalRecord,
+        planFingerprint: Domain.computePlanFingerprint(plan),
+      };
+      yield* seed(store, plan, approvalRecord);
+
+      yield* run.startRun({
+        planId: "plan-1",
+        stepId: "impl-0",
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+
+      // The second call exceeds the ceiling and is refused before any lease.
+      const blocked = yield* Effect.exit(
+        run.startRun({
+          planId: "plan-1",
+          stepId: "impl-1",
+          commandId: "cmd-2",
+          projectId: PROJECT_ID,
+          now: NOW,
+        }),
+      );
+      assert.equal(failureKind(blocked), "budget-exceeded");
+      assert.equal(Option.isNone(yield* store.getDispatch("plan-1", "impl-1")), true);
+
+      // The operator approves exceeding the ceiling; the call is then allowed.
+      yield* store.saveBudgetOverride("plan-1", NOW, "accepted the extra call", "operator");
+      yield* run.startRun({
+        planId: "plan-1",
+        stepId: "impl-1",
+        commandId: "cmd-3",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      assert.equal(Option.isSome(yield* store.loadRunState("plan-1", "impl-1")), true);
+    }),
+  ),
+);
+
 it.effect("duplicate HTTP requests produce one T3 turn", () =>
   withRun((state) =>
     Effect.gen(function* () {
@@ -851,7 +939,7 @@ it.effect("recovery decision resume confirms delivery and continues the session"
   ),
 );
 
-it.effect("recovery decision fail terminates the run and releases the lease", () =>
+it.effect("recovery decision fail retains the lease without provider stop proof", () =>
   withRun((_state) =>
     Effect.gen(function* () {
       const store = yield* ProductStore;
@@ -901,9 +989,9 @@ it.effect("recovery decision fail terminates the run and releases the lease", ()
       if (Option.isSome(after)) {
         assert.equal(after.value.state, "failed");
         assert.equal(after.value.terminalAt, NOW);
-        assert.ok(after.value.errorDetail?.includes("recovery decision: fail"));
+        assert.ok(after.value.errorDetail?.includes("worktree remains locked"));
       }
-      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), false);
+      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), true);
     }),
   ),
 );
@@ -1134,6 +1222,342 @@ it.effect("cancellation targets the original session", () =>
       assert.equal(state.calls.cancelOperation.length, 1);
       assert.equal(state.calls.cancelOperation[0]!.sessionId, summary.run.harnessSessionId);
       assert.equal(state.calls.cancelOperation[0]!.operationId, "cmd-1");
+    }),
+  ),
+);
+
+it.effect("force terminate retains a silent run's lease without contacting the provider", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const { plan, approvalRecord } = approvedPlan();
+      yield* seed(store, plan, approvalRecord);
+      const summary = yield* run.startRun({
+        planId: "plan-1",
+        stepId: "impl-0",
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      assert.equal(summary.run.state, "running");
+      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), true);
+      const sendsBefore = state.calls.sendMessage.length;
+      const cancelsBefore = state.calls.cancelOperation.length;
+
+      yield* run.forceTerminateRun({
+        runId: "plan-1",
+        stepId: "impl-0",
+        decision: "cancelled",
+        reason: "provider silent for twenty minutes",
+        acknowledgeProviderMayBeLive: true,
+        now: NOW,
+      });
+
+      const after = yield* run.getRun({ runId: "plan-1", stepId: "impl-0" });
+      assert.equal(Option.isSome(after) ? after.value.run.state : "", "cancelled");
+      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), true);
+      const secondWriter = yield* store.acquireWriter(PINNED_WORKTREE, "plan-2", NOW);
+      assert.equal(secondWriter.ok, false);
+      // Nothing is sent to the provider: a force-terminate must not resend a step.
+      assert.equal(state.calls.sendMessage.length, sendsBefore);
+      assert.equal(state.calls.cancelOperation.length, cancelsBefore);
+      const events = yield* store.listRunEvents("plan-1");
+      assert.equal(
+        events.some((event) => event.kind === "recovery-decision"),
+        true,
+      );
+      assert.equal(
+        events.some((event) => event.kind === "warning"),
+        true,
+      );
+      const dispatch = yield* store.getDispatch("plan-1", "impl-0");
+      if (Option.isSome(dispatch)) assert.equal(dispatch.value.outcomeStatus, "cancelled");
+      assert.equal(
+        yield* run.confirmProviderStop({ runId: "plan-1", stepId: "impl-0", now: NOW }),
+        false,
+      );
+      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), true);
+      const session = state.sessions.get(summary.run.harnessSessionId!);
+      if (!session) throw new Error("expected the original session");
+      session.latestTurn = { state: "cancelled", turnId: "turn-1", at: NOW };
+      assert.equal(
+        yield* run.confirmProviderStop({ runId: "plan-1", stepId: "impl-0", now: NOW }),
+        true,
+      );
+      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), false);
+      const confirmed = yield* run.getRun({ runId: "plan-1", stepId: "impl-0" });
+      assert.ok(
+        Option.isSome(confirmed) && confirmed.value.run.errorDetail?.includes("worktree unlocked"),
+      );
+    }),
+  ),
+);
+
+it.effect("force terminate records `failed` when the operator chooses it", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const { plan, approvalRecord } = approvedPlan();
+      yield* seed(store, plan, approvalRecord);
+      yield* run.startRun({
+        planId: "plan-1",
+        stepId: "impl-0",
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      yield* run.forceTerminateRun({
+        runId: "plan-1",
+        stepId: "impl-0",
+        decision: "failed",
+        reason: "operator abandoned a wedged provider session",
+        acknowledgeProviderMayBeLive: true,
+        now: NOW,
+      });
+      const after = yield* run.getRun({ runId: "plan-1", stepId: "impl-0" });
+      assert.equal(Option.isSome(after) ? after.value.run.state : "", "failed");
+      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), true);
+    }),
+  ),
+);
+
+it.effect("force terminate requires explicit acknowledgement that the provider may be live", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const { plan, approvalRecord } = approvedPlan();
+      yield* seed(store, plan, approvalRecord);
+      yield* run.startRun({
+        planId: "plan-1",
+        stepId: "impl-0",
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      const outcome = yield* Effect.exit(
+        run.forceTerminateRun({
+          runId: "plan-1",
+          stepId: "impl-0",
+          decision: "cancelled",
+          reason: "provider silent",
+          acknowledgeProviderMayBeLive: false,
+          now: NOW,
+        }),
+      );
+      assert.equal(failureKind(outcome), "operator-acknowledgement-required");
+      // The live writer is never released silently.
+      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), true);
+    }),
+  ),
+);
+
+it.effect("force terminate requires a reason", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const { plan, approvalRecord } = approvedPlan();
+      yield* seed(store, plan, approvalRecord);
+      yield* run.startRun({
+        planId: "plan-1",
+        stepId: "impl-0",
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      const outcome = yield* Effect.exit(
+        run.forceTerminateRun({
+          runId: "plan-1",
+          stepId: "impl-0",
+          decision: "cancelled",
+          reason: "   ",
+          acknowledgeProviderMayBeLive: true,
+          now: NOW,
+        }),
+      );
+      assert.equal(failureKind(outcome), "reason-required");
+      assert.equal(yield* store.isWriterHeld(PINNED_WORKTREE), true);
+    }),
+  ),
+);
+
+it.effect("force terminate is refused once the run is already terminal", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const { plan, approvalRecord } = approvedPlan();
+      yield* seed(store, plan, approvalRecord);
+      const summary = yield* run.startRun({
+        planId: "plan-1",
+        stepId: "impl-0",
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      const session = state.sessions.get(summary.run.harnessSessionId!);
+      if (!session) throw new Error("expected a session");
+      session.latestTurn = { state: "completed", turnId: "turn-1", at: NOW };
+      yield* run.refreshRun({ runId: "plan-1", stepId: "impl-0", now: NOW });
+      const outcome = yield* Effect.exit(
+        run.forceTerminateRun({
+          runId: "plan-1",
+          stepId: "impl-0",
+          decision: "cancelled",
+          reason: "late",
+          acknowledgeProviderMayBeLive: true,
+          now: NOW,
+        }),
+      );
+      assert.equal(failureKind(outcome), "run-already-terminal");
+    }),
+  ),
+);
+
+it.effect("the approved reasoning effort reaches the provider session", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const base = approvedPlan();
+      const withEffort: Domain.StructuredPlan = {
+        ...base.plan,
+        steps: [
+          {
+            ...base.plan.steps[0]!,
+            target: { ...base.plan.steps[0]!.target, reasoning: "high" },
+          },
+        ],
+      };
+      const fingerprint = Domain.computePlanFingerprint(withEffort);
+      yield* store.savePlan(withEffort);
+      yield* store.saveApproval(
+        withEffort.planId,
+        { ...base.approvalRecord, planFingerprint: fingerprint },
+        NOW,
+      );
+      yield* run.startRun({
+        planId: "plan-1",
+        stepId: "impl-0",
+        commandId: "cmd-1",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      assert.equal(state.calls.createSession[0]!.model.reasoning, "high");
+    }),
+  ),
+);
+
+it.effect("a prompter runs in the project root under a reader lease, not a worktree", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const base = approvedPlan();
+      const promptStep: Domain.StructuredPlan["steps"][number] = {
+        id: "prompt",
+        objective: "produce an implementation prompt",
+        roles: ["prompt-creator"],
+        target: {
+          ...base.plan.steps[0]!.target,
+          agentProfile: "prompt-creator",
+          worktreePolicy: { mode: "project-workspace" },
+        },
+        dependencies: [],
+        requestedPermissions: [],
+        risks: [],
+      };
+      const plan: Domain.StructuredPlan = { ...base.plan, steps: [promptStep] };
+      yield* store.savePlan(plan);
+      yield* store.saveApproval(
+        plan.planId,
+        { ...base.approvalRecord, planFingerprint: Domain.computePlanFingerprint(plan) },
+        NOW,
+      );
+      const summary = yield* run.startRun({
+        planId: "plan-1",
+        stepId: "prompt",
+        commandId: "cmd-prompt",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      // The project root, no worktree created, and no writer lease claimed.
+      assert.equal(summary.run.worktreePath, "C:/repo");
+      assert.equal(state.calls.createWorktree.length, 0);
+      assert.equal(yield* store.isWriterHeld(PROJECT_ROOT), false);
+      // A writer on its own worktree is unaffected by the reader session.
+      const writer = yield* store.acquireWriter("C:/repo/other-wt", "plan-other", NOW);
+      assert.equal(writer.ok, true);
+    }),
+  ),
+);
+
+it.effect("an implementer message is composed from a completed prompter handoff", () =>
+  withRun((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const run = yield* ProductRun;
+      const base = approvedPlan();
+      const promptStep: Domain.StructuredPlan["steps"][number] = {
+        id: "prompt",
+        objective: "produce an implementation prompt",
+        roles: ["prompt-creator"],
+        target: {
+          ...base.plan.steps[0]!.target,
+          agentProfile: "prompt-creator",
+          worktreePolicy: { mode: "existing", worktreePath: "C:/repo/prompt-wt" },
+        },
+        dependencies: [],
+        requestedPermissions: [],
+        risks: [],
+      };
+      const implStep: Domain.StructuredPlan["steps"][number] = {
+        ...base.plan.steps[0]!,
+        dependencies: ["prompt"],
+      };
+      const plan: Domain.StructuredPlan = { ...base.plan, steps: [promptStep, implStep] };
+      const fingerprint = Domain.computePlanFingerprint(plan);
+      yield* store.savePlan(plan);
+      yield* store.saveApproval(
+        plan.planId,
+        { ...base.approvalRecord, planFingerprint: fingerprint },
+        NOW,
+      );
+
+      const promptSummary = yield* run.startRun({
+        planId: "plan-1",
+        stepId: "prompt",
+        commandId: "cmd-prompt",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      const promptSession = state.sessions.get(promptSummary.run.harnessSessionId!);
+      if (!promptSession) throw new Error("expected a prompt session");
+      promptSession.latestTurn = { state: "completed", turnId: "turn-prompt", at: NOW };
+      yield* run.refreshRun({ runId: "plan-1", stepId: "prompt", now: NOW });
+      yield* store.saveRunEvent("plan-1", {
+        kind: "assistant-message",
+        id: "assistant:prompt-1",
+        at: NOW,
+        sessionId: promptSummary.run.harnessSessionId!,
+        text: "PROMPT OUTPUT: implement multiply(a,b) in calc.py",
+      });
+
+      yield* run.startRun({
+        planId: "plan-1",
+        stepId: "impl-0",
+        commandId: "cmd-impl",
+        projectId: PROJECT_ID,
+        now: NOW,
+      });
+      const implSend = state.calls.sendMessage.find((call) => call.operationId === "cmd-impl");
+      assert.ok(implSend);
+      assert.match(implSend.message, /Prompt handoff \(sha256:/);
+      assert.match(implSend.message, /PROMPT OUTPUT: implement multiply/);
+      assert.match(implSend.message, /Task objective: implement: add a small feature/);
     }),
   ),
 );

@@ -137,6 +137,8 @@ import { productHttpApiLayer } from "./product/http.ts";
 import { refuseNonLoopbackBinding } from "./product/loopbackBinding.ts";
 import { VerificationLive } from "./product/verification.ts";
 import { ProjectReviewLive } from "./product/projectReview.ts";
+import { BrowserChecksLive } from "./product/browserChecks.ts";
+import { PreviewBrowserCheckExecutorLive } from "./product/previewBrowserCheckExecutor.ts";
 import { CoordinatorContextSupplierLive } from "./product/coordinatorContext.ts";
 import { T3RuntimeLive } from "./product/t3Runtime.ts";
 import { T3HarnessLive } from "@review-workspace-next/harness-t3";
@@ -606,6 +608,17 @@ export const makeRoutesLayer = Layer.mergeAll(
         ProjectReviewLive.pipe(
           Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
           Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+        ),
+      ),
+      Layer.provide(
+        BrowserChecksLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+          Layer.provide(
+            VerificationLive.pipe(
+              Layer.provide(ProductStoreLive.pipe(Layer.provide(PersistenceLayerLive))),
+            ),
+          ),
+          Layer.provide(PreviewBrowserCheckExecutorLive),
         ),
       ),
       Layer.provide(

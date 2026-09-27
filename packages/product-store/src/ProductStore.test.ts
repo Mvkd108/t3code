@@ -11,6 +11,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import type {
+  BrowserCheckEvidence,
+  BrowserCheckRecipe,
   FrameworkDefinition,
   HumanAcceptance,
   PlanApproval,
@@ -19,7 +21,7 @@ import type {
   TrustedCheckConfig,
   VerificationEvidence,
 } from "@review-workspace-next/product-domain";
-import { canonicalPath } from "@review-workspace-next/product-domain";
+import { canonicalPath, browserRecipeFingerprint } from "@review-workspace-next/product-domain";
 
 import { ProductStore } from "./ProductStore.ts";
 import { ProductStoreLive } from "./ProductStoreLive.ts";
@@ -536,4 +538,166 @@ it.effect("two writers contending for one canonical worktree yield one typed wri
       assert.equal(writerHeld[0]?.error.worktreePath, canonicalPath("C:/repo/worktree"));
     }),
   ),
+);
+
+it.layer(ProductStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))(
+  "ProductStore browser checks",
+  (it) => {
+    it.effect("persists a recipe and its evidence, keyed by diff fingerprint", () =>
+      Effect.gen(function* () {
+        const store = yield* ProductStore;
+        const recipe: BrowserCheckRecipe = {
+          recipeId: "recipe-1",
+          runId: "plan-1",
+          stepId: "impl-0",
+          name: "Save shows Saved",
+          worktreePath: "C:/repo/wt",
+          start: { kind: "environment-port", port: 5173 },
+          viewport: { width: 1280, height: 800 },
+          actions: [{ kind: "click", locator: { kind: "role", role: "button", name: "Save" } }],
+          assertions: [
+            { kind: "text", locator: { kind: "testId", testId: "status" }, contains: "Saved" },
+          ],
+          screenshotPolicy: "on-failure",
+        };
+        yield* store.saveBrowserRecipe({
+          recipeId: recipe.recipeId,
+          runId: recipe.runId,
+          stepId: recipe.stepId,
+          name: recipe.name,
+          recipe,
+          recipeFingerprint: browserRecipeFingerprint(recipe),
+          createdAt: NOW,
+        });
+        const evidence: BrowserCheckEvidence = {
+          recipeId: recipe.recipeId,
+          runId: recipe.runId,
+          stepId: recipe.stepId,
+          result: "passed",
+          diffFingerprint: "fp-1",
+          browserVersion: "chromium-140",
+          capturedAt: NOW,
+          artifacts: ["artifacts/shot.png"],
+        };
+        yield* store.saveBrowserEvidence({
+          evidenceId: "bce-recipe-1-fp-1",
+          recipeId: recipe.recipeId,
+          runId: recipe.runId,
+          stepId: recipe.stepId,
+          evidence,
+          result: "passed",
+          diffFingerprint: "fp-1",
+          capturedAt: NOW,
+        });
+
+        const recipes = yield* store.listBrowserRecipes("plan-1", "impl-0");
+        assert.equal(recipes.length, 1);
+        assert.equal(recipes[0]?.name, "Save shows Saved");
+        assert.equal(recipes[0]?.recipe.assertions.length, 1);
+        const loaded = yield* store.loadBrowserRecipe("recipe-1");
+        assert.equal(Option.isSome(loaded), true);
+        if (Option.isSome(loaded)) assert.equal(loaded.value.recipeId, "recipe-1");
+
+        const rows = yield* store.listBrowserEvidence("plan-1", "impl-0");
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0]?.result, "passed");
+        assert.equal(rows[0]?.diffFingerprint, "fp-1");
+        assert.equal(rows[0]?.evidence.artifacts[0], "artifacts/shot.png");
+      }),
+    );
+  },
+);
+
+it.layer(ProductStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))(
+  "ProductStore route ledger",
+  (it) => {
+    it.effect("records a route proposal and attaches its outcome", () =>
+      Effect.gen(function* () {
+        const store = yield* ProductStore;
+        yield* store.appendRouteRecord({
+          recordId: "route-1",
+          taskType: "quick-edit",
+          decisionKind: "routed",
+          frameworkId: "framework-manual",
+          presetId: "manual-parity",
+          reason: "deterministic route for quick-edit",
+          createdAt: NOW,
+        });
+        yield* store.recordRouteOutcome("route-1", "accepted", {
+          agentCalls: 2,
+          tokens: 1234,
+          latencyMs: 500,
+        });
+        const records = yield* store.listRouteRecords(10);
+        assert.equal(records.length, 1);
+        assert.equal(records[0]?.recordId, "route-1");
+        assert.equal(records[0]?.decisionKind, "routed");
+        assert.equal(records[0]?.frameworkId, "framework-manual");
+        assert.equal(records[0]?.outcome, "accepted");
+        assert.equal(records[0]?.agentCalls, 2);
+        assert.equal(records[0]?.tokens, 1234);
+        assert.equal(records[0]?.latencyMs, 500);
+      }),
+    );
+
+    it.effect("a provisional outcome never overwrites an existing one", () =>
+      Effect.gen(function* () {
+        const store = yield* ProductStore;
+        yield* store.appendRouteRecord({
+          recordId: "route-2",
+          taskType: "quick-edit",
+          decisionKind: "routed",
+          reason: "deterministic route for quick-edit",
+          createdAt: NOW,
+        });
+        // A failed run records a provisional outcome...
+        yield* store.recordRouteOutcomeIfUnset("route-2", "failed", { agentCalls: 1 });
+        let records = yield* store.listRouteRecords(10);
+        let record = records.find((entry) => entry.recordId === "route-2");
+        assert.equal(record?.outcome, "failed");
+
+        // ...which a later acceptance overwrites, and a second provisional
+        // write cannot undo.
+        yield* store.recordRouteOutcome("route-2", "accepted", { agentCalls: 2 });
+        yield* store.recordRouteOutcomeIfUnset("route-2", "cancelled", { agentCalls: 9 });
+        records = yield* store.listRouteRecords(10);
+        record = records.find((entry) => entry.recordId === "route-2");
+        assert.equal(record?.outcome, "accepted");
+        assert.equal(record?.agentCalls, 2);
+      }),
+    );
+  },
+);
+
+it.layer(ProductStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))(
+  "ProductStore execution budget",
+  (it) => {
+    it.effect("records an override and lifts an already-reached ceiling", () =>
+      Effect.gen(function* () {
+        const store = yield* ProductStore;
+        const plan = approvedPlan();
+        // A plan with a ceiling of one call and nothing dispatched is not yet over.
+        yield* store.savePlan({ ...plan, planId: "plan-budget", budget: { maxAgentCalls: 1 } });
+        let status = yield* store.evaluatePlanBudget("plan-budget");
+        assert.equal(status.exceeded, false);
+
+        // A ceiling of zero is already reached; the ceiling is enforced.
+        yield* store.savePlan({ ...plan, planId: "plan-zero", budget: { maxAgentCalls: 0 } });
+        status = yield* store.evaluatePlanBudget("plan-zero");
+        assert.equal(status.exceeded, true);
+        assert.equal(status.reasons.length, 1);
+
+        // The operator's override lifts it, and is durable.
+        yield* store.saveBudgetOverride("plan-zero", NOW, "accepted the extra call", "operator");
+        status = yield* store.evaluatePlanBudget("plan-zero");
+        assert.equal(status.exceeded, false);
+        const override = yield* store.loadBudgetOverride("plan-zero");
+        assert.equal(Option.isSome(override), true);
+        if (Option.isSome(override)) {
+          assert.equal(override.value.reason, "accepted the extra call");
+          assert.equal(override.value.grantedBy, "operator");
+        }
+      }),
+    );
+  },
 );

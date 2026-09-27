@@ -61,6 +61,11 @@ export type ProductDispatchError =
       readonly errors: ReadonlyArray<ValidationError>;
     }
   | { readonly kind: "worktree-required"; readonly stepId: string }
+  | {
+      readonly kind: "budget-exceeded";
+      readonly planId: string;
+      readonly reasons: ReadonlyArray<string>;
+    }
   | { readonly kind: "lease-held"; readonly worktreePath: string; readonly holderId: string }
   | {
       readonly kind: "already-dispatched";

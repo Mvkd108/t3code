@@ -20,9 +20,12 @@ import * as Schema from "effect/Schema";
 
 import {
   applyApproval,
+  budgetStatus,
   canonicalPath,
   computePlanFingerprint,
   frameworkFingerprint,
+  type BrowserCheckEvidence,
+  type BrowserCheckRecipe,
   type CoordinatorConversation,
   type CoordinatorMessage,
   type FrameworkDefinition,
@@ -33,15 +36,18 @@ import {
   type VerificationEvidence,
   type WorktreeLease,
 } from "@review-workspace-next/product-domain";
-import type { NormalizedEvent } from "@review-workspace-next/harness";
+import { summarizeRunUsage, type NormalizedEvent } from "@review-workspace-next/harness";
 
 import { runProductStoreMigrations } from "./migrations.ts";
 import {
   ProductStore,
   type ApprovalError,
+  type BrowserCheckEvidenceRow,
+  type BrowserCheckRecipeRow,
   type DispatchRecord,
   type ProductRunRecord,
   type ProductStoreShape,
+  type RouteRecordRow,
 } from "./ProductStore.ts";
 import { ProductStoreDecodeError, ProductStoreError } from "./errors.ts";
 
@@ -159,6 +165,34 @@ const AcceptanceRow = Schema.Struct({
   decidedAt: Schema.String,
 });
 
+const BrowserRecipeRow = Schema.Struct({
+  recipeId: Schema.String,
+  runId: Schema.String,
+  stepId: Schema.String,
+  name: Schema.NullOr(Schema.String),
+  recipeJson: Schema.fromJsonString(Schema.Unknown),
+  recipeFingerprint: Schema.String,
+  createdAt: Schema.String,
+});
+
+const BrowserEvidenceRow = Schema.Struct({
+  evidenceId: Schema.String,
+  recipeId: Schema.String,
+  runId: Schema.String,
+  stepId: Schema.String,
+  evidenceJson: Schema.fromJsonString(Schema.Unknown),
+  result: Schema.String,
+  diffFingerprint: Schema.String,
+  capturedAt: Schema.String,
+});
+
+const BudgetOverrideRow = Schema.Struct({
+  planId: Schema.String,
+  grantedAt: Schema.String,
+  grantedBy: Schema.NullOr(Schema.String),
+  reason: Schema.String,
+});
+
 const LeaseRow = Schema.Struct({
   leaseId: Schema.String,
   worktreePath: Schema.String,
@@ -192,6 +226,31 @@ const RunIdRequest = Schema.Struct({ runId: Schema.String });
 const WorktreeRequest = Schema.Struct({ worktreePath: Schema.String });
 const LeaseIdRequest = Schema.Struct({ leaseId: Schema.String });
 const DispatchKeyRequest = Schema.Struct({ runId: Schema.String, stepId: Schema.String });
+const BrowserRecipeIdRequest = Schema.Struct({ recipeId: Schema.String });
+const BrowserChecksRunRequest = Schema.Struct({ runId: Schema.String, stepId: Schema.String });
+
+const toBrowserCheckRecipeRow = (row: typeof BrowserRecipeRow.Type): BrowserCheckRecipeRow => ({
+  recipeId: row.recipeId,
+  runId: row.runId,
+  stepId: row.stepId,
+  ...(row.name !== null ? { name: row.name } : {}),
+  recipe: row.recipeJson as BrowserCheckRecipe,
+  recipeFingerprint: row.recipeFingerprint,
+  createdAt: row.createdAt,
+});
+
+const toBrowserCheckEvidenceRow = (
+  row: typeof BrowserEvidenceRow.Type,
+): BrowserCheckEvidenceRow => ({
+  evidenceId: row.evidenceId,
+  recipeId: row.recipeId,
+  runId: row.runId,
+  stepId: row.stepId,
+  evidence: row.evidenceJson as BrowserCheckEvidence,
+  result: row.result as BrowserCheckEvidenceRow["result"],
+  diffFingerprint: row.diffFingerprint,
+  capturedAt: row.capturedAt,
+});
 
 const RunRow = Schema.Struct({
   runId: Schema.String,
@@ -431,6 +490,48 @@ const makeProductStore = Effect.gen(function* () {
     execute: ({ runId }) =>
       sql`SELECT run_id AS "runId", acceptance_json AS "acceptanceJson", decided_at AS "decidedAt"
           FROM review_acceptances WHERE run_id = ${runId}`,
+  });
+
+  const loadBrowserRecipe = SqlSchema.findOneOption({
+    Request: BrowserRecipeIdRequest,
+    Result: BrowserRecipeRow,
+    execute: ({ recipeId }) =>
+      sql`SELECT recipe_id AS "recipeId", run_id AS "runId", step_id AS "stepId", name,
+                 recipe_json AS "recipeJson", recipe_fingerprint AS "recipeFingerprint",
+                 created_at AS "createdAt"
+          FROM review_browser_recipes WHERE recipe_id = ${recipeId}`,
+  });
+
+  const listBrowserRecipes = SqlSchema.findAll({
+    Request: BrowserChecksRunRequest,
+    Result: BrowserRecipeRow,
+    execute: ({ runId, stepId }) =>
+      sql`SELECT recipe_id AS "recipeId", run_id AS "runId", step_id AS "stepId", name,
+                 recipe_json AS "recipeJson", recipe_fingerprint AS "recipeFingerprint",
+                 created_at AS "createdAt"
+          FROM review_browser_recipes
+          WHERE run_id = ${runId} AND step_id = ${stepId}
+          ORDER BY created_at ASC, rowid ASC`,
+  });
+
+  const listBrowserEvidence = SqlSchema.findAll({
+    Request: BrowserChecksRunRequest,
+    Result: BrowserEvidenceRow,
+    execute: ({ runId, stepId }) =>
+      sql`SELECT evidence_id AS "evidenceId", recipe_id AS "recipeId", run_id AS "runId",
+                 step_id AS "stepId", evidence_json AS "evidenceJson", result,
+                 diff_fingerprint AS "diffFingerprint", captured_at AS "capturedAt"
+          FROM review_browser_evidence
+          WHERE run_id = ${runId} AND step_id = ${stepId}
+          ORDER BY captured_at ASC, rowid ASC`,
+  });
+
+  const loadBudgetOverride = SqlSchema.findOneOption({
+    Request: PlanIdRequest,
+    Result: BudgetOverrideRow,
+    execute: ({ planId }) =>
+      sql`SELECT plan_id AS "planId", granted_at AS "grantedAt", granted_by AS "grantedBy", reason
+          FROM review_budget_overrides WHERE plan_id = ${planId}`,
   });
 
   const findActiveWriter = SqlSchema.findOneOption({
@@ -1369,6 +1470,178 @@ const makeProductStore = Effect.gen(function* () {
       sql`
         DELETE FROM review_archived_worktrees WHERE worktree_path = ${worktreePath}
       `.pipe(Effect.mapError(toStoreError("ProductStore.removeArchivedWorktree"))),
+    appendRouteRecord: (record) =>
+      sql`
+        INSERT INTO review_route_records
+          (record_id, task_type, decision_kind, framework_id, preset_id, reason, created_at,
+           outcome, agent_calls, tokens, latency_ms)
+        VALUES (
+          ${record.recordId}, ${record.taskType}, ${record.decisionKind},
+          ${record.frameworkId ?? null}, ${record.presetId ?? null}, ${record.reason},
+          ${record.createdAt}, ${record.outcome ?? null}, ${record.agentCalls ?? null},
+          ${record.tokens ?? null}, ${record.latencyMs ?? null}
+        )
+      `.pipe(Effect.mapError(toStoreError("ProductStore.appendRouteRecord"))),
+    listRouteRecords: (limit) =>
+      SqlSchema.findAll({
+        Request: Schema.Struct({ limit: Schema.Number }),
+        Result: Schema.Struct({
+          recordId: Schema.String,
+          taskType: Schema.String,
+          decisionKind: Schema.String,
+          frameworkId: Schema.NullOr(Schema.String),
+          presetId: Schema.NullOr(Schema.String),
+          reason: Schema.String,
+          createdAt: Schema.String,
+          outcome: Schema.NullOr(Schema.String),
+          agentCalls: Schema.NullOr(Schema.Number),
+          tokens: Schema.NullOr(Schema.Number),
+          latencyMs: Schema.NullOr(Schema.Number),
+        }),
+        execute: ({ limit: rowLimit }) =>
+          sql`
+            SELECT record_id AS "recordId", task_type AS "taskType",
+                   decision_kind AS "decisionKind", framework_id AS "frameworkId",
+                   preset_id AS "presetId", reason, created_at AS "createdAt",
+                   outcome, agent_calls AS "agentCalls", tokens, latency_ms AS "latencyMs"
+            FROM review_route_records
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT ${rowLimit}
+          `,
+      })({ limit }).pipe(
+        Effect.map((rows) =>
+          rows.map((row): RouteRecordRow => ({
+            recordId: row.recordId,
+            taskType: row.taskType,
+            decisionKind: row.decisionKind as RouteRecordRow["decisionKind"],
+            ...(row.frameworkId !== null ? { frameworkId: row.frameworkId } : {}),
+            ...(row.presetId !== null ? { presetId: row.presetId } : {}),
+            reason: row.reason,
+            createdAt: row.createdAt,
+            ...(row.outcome !== null
+              ? { outcome: row.outcome as NonNullable<RouteRecordRow["outcome"]> }
+              : {}),
+            ...(row.agentCalls !== null ? { agentCalls: row.agentCalls } : {}),
+            ...(row.tokens !== null ? { tokens: row.tokens } : {}),
+            ...(row.latencyMs !== null ? { latencyMs: row.latencyMs } : {}),
+          })),
+        ),
+        Effect.mapError(toStoreError("ProductStore.listRouteRecords")),
+      ),
+    recordRouteOutcome: (recordId, outcome, cost) =>
+      sql`
+        UPDATE review_route_records SET
+          outcome = ${outcome},
+          agent_calls = COALESCE(${cost?.agentCalls ?? null}, agent_calls),
+          tokens = COALESCE(${cost?.tokens ?? null}, tokens),
+          latency_ms = COALESCE(${cost?.latencyMs ?? null}, latency_ms)
+        WHERE record_id = ${recordId}
+      `.pipe(Effect.mapError(toStoreError("ProductStore.recordRouteOutcome"))),
+    recordRouteOutcomeIfUnset: (recordId, outcome, cost) =>
+      sql`
+        UPDATE review_route_records SET
+          outcome = ${outcome},
+          agent_calls = COALESCE(${cost?.agentCalls ?? null}, agent_calls),
+          tokens = COALESCE(${cost?.tokens ?? null}, tokens),
+          latency_ms = COALESCE(${cost?.latencyMs ?? null}, latency_ms)
+        WHERE record_id = ${recordId} AND outcome IS NULL
+      `.pipe(Effect.mapError(toStoreError("ProductStore.recordRouteOutcomeIfUnset"))),
+    saveBrowserRecipe: (row) =>
+      sql`
+        INSERT INTO review_browser_recipes
+          (recipe_id, run_id, step_id, name, recipe_json, recipe_fingerprint, created_at)
+        VALUES (
+          ${row.recipeId}, ${row.runId}, ${row.stepId}, ${row.name ?? null},
+          ${json(row.recipe)}, ${row.recipeFingerprint}, ${row.createdAt}
+        )
+        ON CONFLICT (recipe_id) DO UPDATE SET
+          name = excluded.name,
+          recipe_json = excluded.recipe_json,
+          recipe_fingerprint = excluded.recipe_fingerprint,
+          created_at = excluded.created_at
+      `.pipe(Effect.mapError(toStoreError("ProductStore.saveBrowserRecipe"))),
+    loadBrowserRecipe: (recipeId) =>
+      loadBrowserRecipe({ recipeId }).pipe(
+        Effect.map((row) => Option.map(row, toBrowserCheckRecipeRow)),
+        Effect.mapError(toStoreError("ProductStore.loadBrowserRecipe")),
+      ),
+    listBrowserRecipes: (runId, stepId) =>
+      listBrowserRecipes({ runId, stepId }).pipe(
+        Effect.map((rows) => rows.map(toBrowserCheckRecipeRow)),
+        Effect.mapError(toStoreError("ProductStore.listBrowserRecipes")),
+      ),
+    saveBrowserEvidence: (row) =>
+      sql`
+        INSERT INTO review_browser_evidence
+          (evidence_id, recipe_id, run_id, step_id, evidence_json, result, diff_fingerprint, captured_at)
+        VALUES (
+          ${row.evidenceId}, ${row.recipeId}, ${row.runId}, ${row.stepId},
+          ${json(row.evidence)}, ${row.result}, ${row.diffFingerprint}, ${row.capturedAt}
+        )
+        ON CONFLICT (evidence_id) DO UPDATE SET
+          evidence_json = excluded.evidence_json,
+          result = excluded.result,
+          diff_fingerprint = excluded.diff_fingerprint,
+          captured_at = excluded.captured_at
+      `.pipe(Effect.mapError(toStoreError("ProductStore.saveBrowserEvidence"))),
+    listBrowserEvidence: (runId, stepId) =>
+      listBrowserEvidence({ runId, stepId }).pipe(
+        Effect.map((rows) => rows.map(toBrowserCheckEvidenceRow)),
+        Effect.mapError(toStoreError("ProductStore.listBrowserEvidence")),
+      ),
+    saveBudgetOverride: (planId, now, reason, grantedBy) =>
+      sql`
+        INSERT INTO review_budget_overrides (plan_id, granted_at, granted_by, reason)
+        VALUES (${planId}, ${now}, ${grantedBy ?? null}, ${reason})
+        ON CONFLICT (plan_id) DO UPDATE SET
+          granted_at = excluded.granted_at,
+          granted_by = excluded.granted_by,
+          reason = excluded.reason
+      `.pipe(Effect.mapError(toStoreError("ProductStore.saveBudgetOverride"))),
+    loadBudgetOverride: (planId) =>
+      loadBudgetOverride({ planId }).pipe(
+        Effect.map((row) =>
+          Option.map(row, (value) => ({
+            grantedAt: value.grantedAt,
+            ...(value.grantedBy !== null ? { grantedBy: value.grantedBy } : {}),
+            reason: value.reason,
+          })),
+        ),
+        Effect.mapError(toStoreError("ProductStore.loadBudgetOverride")),
+      ),
+    evaluatePlanBudget: (planId) =>
+      Effect.gen(function* () {
+        const planOption = yield* loadPlan({ planId }).pipe(
+          Effect.map((row) => Option.map(row, (value) => value.planJson as StructuredPlan)),
+          Effect.mapError(toStoreError("ProductStore.evaluatePlanBudget")),
+        );
+        const plan = Option.getOrUndefined(planOption);
+        if (plan === undefined || plan.budget === undefined) {
+          return { exceeded: false, reasons: [] };
+        }
+        const runs = yield* listRunsByPlan({ planId }).pipe(
+          Effect.mapError(toStoreError("ProductStore.evaluatePlanBudget")),
+        );
+        let reportedCostUsd: number | undefined;
+        for (const run of runs) {
+          const events = yield* listRunEvents({ runId: run.runId }).pipe(
+            Effect.mapError(toStoreError("ProductStore.evaluatePlanBudget")),
+          );
+          const totals = summarizeRunUsage(events.map((row) => row.eventJson as NormalizedEvent));
+          if (totals?.totalCostUsd !== undefined) {
+            reportedCostUsd = (reportedCostUsd ?? 0) + totals.totalCostUsd;
+          }
+        }
+        const override = yield* loadBudgetOverride({ planId }).pipe(
+          Effect.mapError(toStoreError("ProductStore.evaluatePlanBudget")),
+        );
+        return budgetStatus({
+          budget: plan.budget,
+          dispatchedCalls: runs.length,
+          ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
+          overrideGranted: Option.isSome(override),
+        });
+      }),
     saveReviewedFile: (runId, filePath, patchHash, reviewedAt) =>
       sql`
         INSERT INTO review_reviewed_files (run_id, file_path, patch_hash, reviewed_at)

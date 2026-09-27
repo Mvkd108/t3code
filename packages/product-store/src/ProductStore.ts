@@ -13,6 +13,9 @@ import type * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import type {
+  BrowserCheckEvidence,
+  BrowserCheckRecipe,
+  BudgetStatus,
   CoordinatorConversation,
   CoordinatorMessage,
   FrameworkDefinition,
@@ -96,6 +99,48 @@ export interface DispatchRecord {
 export type AcquireResult =
   | { readonly ok: true; readonly lease: WorktreeLease }
   | { readonly ok: false; readonly error: LeaseError };
+
+/**
+ * A deterministic route proposal recorded for the ledger. No secrets: the
+ * decision is server-generated ids and a reason; outcome and cost are attached
+ * after a real run.
+ */
+export interface RouteRecordRow {
+  readonly recordId: string;
+  readonly taskType: string;
+  readonly decisionKind: "explicit" | "routed" | "no-route";
+  readonly frameworkId?: string | undefined;
+  readonly presetId?: string | undefined;
+  readonly reason: string;
+  readonly createdAt: string;
+  readonly outcome?: "accepted" | "rejected" | "failed" | "cancelled" | undefined;
+  readonly agentCalls?: number | undefined;
+  readonly tokens?: number | undefined;
+  readonly latencyMs?: number | undefined;
+}
+
+/** A durable, replayable browser-check recipe tied to a run and step. */
+export interface BrowserCheckRecipeRow {
+  readonly recipeId: string;
+  readonly runId: string;
+  readonly stepId: string;
+  readonly name?: string | undefined;
+  readonly recipe: BrowserCheckRecipe;
+  readonly recipeFingerprint: string;
+  readonly createdAt: string;
+}
+
+/** A browser check's outcome, bound to the diff fingerprint it ran against. */
+export interface BrowserCheckEvidenceRow {
+  readonly evidenceId: string;
+  readonly recipeId: string;
+  readonly runId: string;
+  readonly stepId: string;
+  readonly evidence: BrowserCheckEvidence;
+  readonly result: "passed" | "failed" | "error";
+  readonly diffFingerprint: string;
+  readonly capturedAt: string;
+}
 
 export interface ProductStoreShape {
   readonly savePlan: (plan: StructuredPlan) => Effect.Effect<void, ProductStoreFailure>;
@@ -310,6 +355,82 @@ export interface ProductStoreShape {
   readonly listFrameworkVersions: (
     frameworkId: string,
   ) => Effect.Effect<ReadonlyArray<FrameworkDefinition>, ProductStoreFailure>;
+
+  /** Append a deterministic route proposal to the ledger. */
+  readonly appendRouteRecord: (record: RouteRecordRow) => Effect.Effect<void, ProductStoreFailure>;
+  /** Most recent route proposals first, bounded by `limit`. */
+  readonly listRouteRecords: (
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<RouteRecordRow>, ProductStoreFailure>;
+  /** Attach the run outcome and whole-task cost to a recorded route. */
+  readonly recordRouteOutcome: (
+    recordId: string,
+    outcome: "accepted" | "rejected" | "failed" | "cancelled",
+    cost?:
+      | {
+          readonly agentCalls?: number | undefined;
+          readonly tokens?: number | undefined;
+          readonly latencyMs?: number | undefined;
+        }
+      | undefined,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  /**
+   * Record a provisional outcome (e.g. a failed run) only when the route has no
+   * outcome yet. An acceptance/rejection always wins over an earlier failure.
+   */
+  readonly recordRouteOutcomeIfUnset: (
+    recordId: string,
+    outcome: "accepted" | "rejected" | "failed" | "cancelled",
+    cost?:
+      | {
+          readonly agentCalls?: number | undefined;
+          readonly tokens?: number | undefined;
+          readonly latencyMs?: number | undefined;
+        }
+      | undefined,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+
+  /** Persist a host-owned browser-check recipe (idempotent by recipe id). */
+  readonly saveBrowserRecipe: (
+    row: BrowserCheckRecipeRow,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly loadBrowserRecipe: (
+    recipeId: string,
+  ) => Effect.Effect<Option.Option<BrowserCheckRecipeRow>, ProductStoreFailure>;
+  readonly listBrowserRecipes: (
+    runId: string,
+    stepId: string,
+  ) => Effect.Effect<ReadonlyArray<BrowserCheckRecipeRow>, ProductStoreFailure>;
+  /** Persist a browser check result; a later run on the same diff replaces it. */
+  readonly saveBrowserEvidence: (
+    row: BrowserCheckEvidenceRow,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly listBrowserEvidence: (
+    runId: string,
+    stepId: string,
+  ) => Effect.Effect<ReadonlyArray<BrowserCheckEvidenceRow>, ProductStoreFailure>;
+
+  /** Record the operator's approval to exceed a plan's execution budget. */
+  readonly saveBudgetOverride: (
+    planId: string,
+    now: string,
+    reason: string,
+    grantedBy?: string,
+  ) => Effect.Effect<void, ProductStoreFailure>;
+  readonly loadBudgetOverride: (planId: string) => Effect.Effect<
+    Option.Option<{
+      readonly grantedAt: string;
+      readonly grantedBy?: string | undefined;
+      readonly reason: string;
+    }>,
+    ProductStoreFailure
+  >;
+  /**
+   * Evaluate a plan's execution budget against what has actually dispatched and
+   * been reported. Shared by every dispatch path so the ceiling is enforced in
+   * one place.
+   */
+  readonly evaluatePlanBudget: (planId: string) => Effect.Effect<BudgetStatus, ProductStoreFailure>;
 }
 
 export class ProductStore extends Context.Service<ProductStore, ProductStoreShape>()(

@@ -41,6 +41,9 @@ const EXPECTED_MIGRATIONS = [
   "AddCoordinatorPendingRequestIds",
   "CreateReviewArchivedWorktrees",
   "CreateReviewReviewedFiles",
+  "CreateReviewRouteRecords",
+  "CreateReviewBrowserChecks",
+  "CreateReviewBudgetOverrides",
 ];
 
 function tempDbPath(prefix: string): string {
@@ -243,14 +246,13 @@ it.effect("refuses a database written by a newer, unknown schema", () =>
   Effect.gen(function* () {
     const dbPath = tempDbPath("product-migrate-newer-");
 
-    // A build from the future applied an eleventh migration this build has
-    // never heard of.
+    // A build from the future applied a migration this build has never heard of.
     yield* Effect.scoped(
       Effect.provide(
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
           yield* sql`INSERT INTO ${sql(REVIEW_MIGRATION_TABLE)} (migration_id, name, created_at)
-                     VALUES (11, 'FromTheFuture', ${NOW})`;
+                     VALUES (14, 'FromTheFuture', ${NOW})`;
         }),
         storeLayer(dbPath),
       ),

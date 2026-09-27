@@ -18,7 +18,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import {
+  browserCheckSummaries,
   computeDiffFingerprint,
+  type BrowserCheckSummary,
   type VerificationEvidence,
   type ConflictRecord,
   type TrustedCheckResult,
@@ -72,6 +74,8 @@ export interface ReviewDetail {
     readonly status: string;
   }>;
   readonly mergeReadiness: MergeReadiness;
+  /** Host-owned browser checks and their latest result against this evidence. */
+  readonly browserChecks: ReadonlyArray<BrowserCheckSummary>;
 }
 
 export interface AcceptanceGate {
@@ -384,12 +388,26 @@ const makeVerification = Effect.gen(function* () {
         filePath,
         status: statusByPath.get(filePath) ?? "gone",
       }));
+      // Browser checks are host-owned recipes bound to this run/step. Their
+      // evidence is compared against the same diff fingerprint, so a changed
+      // code revision surfaces as stale rather than as a stale pass.
+      const recipes = yield* store.listBrowserRecipes(runId, stepId);
+      const browserEvidence = yield* store.listBrowserEvidence(runId, stepId);
+      const browserChecks = browserCheckSummaries(
+        recipes.map((row) => ({
+          recipe: row.recipe,
+          recipeFingerprint: row.recipeFingerprint,
+        })),
+        browserEvidence.map((row) => row.evidence),
+        evidence.diffFingerprint,
+      );
       return {
         evidence,
         reviewedFiles,
         fileStatuses,
         requiredCheckIds,
         mergeReadiness: { ready: reasons.length === 0, reasons },
+        browserChecks,
       };
     },
   );

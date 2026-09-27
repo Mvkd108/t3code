@@ -24,6 +24,7 @@ import {
   Harness,
   makeFakeHarness,
   makeFakeHarnessState,
+  summarizeRunUsage,
   type FakeHarnessState,
   type NormalizedEvent,
 } from "@review-workspace-next/harness";
@@ -213,6 +214,38 @@ it.effect("duplicate events are applied idempotently and in order", () =>
         events.some((entry) => entry.kind === "completed"),
         true,
       );
+    }),
+  ),
+);
+
+it.effect("provider usage on the terminal event is persisted and summed", () =>
+  runWith((state) =>
+    Effect.gen(function* () {
+      const store = yield* ProductStore;
+      const runService = yield* ProductRun;
+      const consumer = yield* RunEventConsumer;
+      yield* seed(store);
+      yield* runService.startRun(startArgs());
+      state.queuedEvents = [
+        event("completed", "ev-usage", {
+          usage: {
+            status: "complete",
+            inputTokens: 1200,
+            outputTokens: 300,
+            cachedInputTokens: 800,
+            totalCostUsd: 0.05,
+          },
+        }),
+      ];
+      yield* consumer.consumeActiveRuns;
+
+      const events = yield* store.listRunEvents("plan-consumer-1");
+      const totals = summarizeRunUsage(events);
+      assert.equal(totals?.inputTokens, 1200);
+      assert.equal(totals?.outputTokens, 300);
+      assert.equal(totals?.cachedInputTokens, 800);
+      assert.equal(totals?.totalCostUsd, 0.05);
+      assert.equal(totals?.status, "complete");
     }),
   ),
 );

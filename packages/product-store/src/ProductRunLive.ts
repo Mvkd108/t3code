@@ -19,8 +19,10 @@ import {
   DEFAULT_AGENT_PROFILES,
   canonicalPath,
   computePlanFingerprint,
+  hashText,
   validatePlan,
   validatePlanTargetsAgainstCatalogue,
+  type StructuredPlan,
 } from "@review-workspace-next/product-domain";
 import { Harness } from "@review-workspace-next/harness";
 import type {
@@ -53,6 +55,22 @@ import {
  */
 export const CANCEL_REQUESTED_EVENT_ID = "cancel-requested";
 export const CANCEL_REQUESTED_MESSAGE = "the operator requested cancellation";
+
+/**
+ * Marker for an operator force-termination of a silent run. The provider may
+ * still be executing; this records the operator's decision and that the
+ * provider was never confirmed stopped.
+ */
+export const FORCE_TERMINATE_EVENT_ID = "force-terminate";
+export const FORCE_TERMINATE_MESSAGE =
+  "the operator force-terminated this run; the provider was not confirmed stopped, so the worktree remains locked";
+
+/**
+ * Upper bound on the prompter output carried into an implementer's message. A
+ * handoff is a bounded, durable prompt, not an unbounded transcript; the full
+ * agent output remains in its own run events.
+ */
+const MAX_HANDOFF_CHARS = 12_000;
 
 const POLICY_AGENT_PROFILES = new Set(DEFAULT_AGENT_PROFILES.map((profile) => profile.id));
 
@@ -275,8 +293,9 @@ const makeProductRun = Effect.gen(function* () {
   ) {
     const loaded = yield* loadApprovedStep(planId, stepId);
     const step = loaded.step;
-    if (step.target.worktreePolicy.mode === "existing") {
-      const path = canonicalPath(step.target.worktreePolicy.worktreePath);
+    const policy = step.target.worktreePolicy;
+    if (policy.mode === "existing") {
+      const path = canonicalPath(policy.worktreePath);
       if (!path) {
         return yield* Effect.fail({ kind: "worktree-required", stepId } as const);
       }
@@ -285,7 +304,7 @@ const makeProductRun = Effect.gen(function* () {
     if (!projectId) {
       return yield* Effect.fail({
         kind: "project-required",
-        detail: "an isolated-worktree step needs a validated project",
+        detail: "a workspace-backed step needs a validated project",
       } as const);
     }
     const project = yield* harness
@@ -296,6 +315,10 @@ const makeProductRun = Effect.gen(function* () {
         kind: "project-required",
         detail: `unknown project ${projectId}`,
       } as const);
+    }
+    if (policy.mode === "project-workspace") {
+      // Non-writer session: the project root, no worktree created.
+      return { worktreePath: canonicalPath(project.value.workspaceRoot) };
     }
     const allocated = siblingWorktreePath(project.value.workspaceRoot, `${planId}-${stepId}`);
     const created = yield* harness
@@ -311,9 +334,11 @@ const makeProductRun = Effect.gen(function* () {
 
   const recordIntentAndLease = Effect.fn("product.recordIntentAndLease")(function* (
     input: StartRunInput,
+    messageOverride: string | undefined,
   ) {
     const loaded = yield* loadApprovedStep(input.planId, input.stepId);
     const { plan, step, fingerprint } = loaded;
+    const message = messageOverride ?? step.objective;
     const existing = yield* store.getDispatch(plan.planId, step.id);
     if (Option.isSome(existing)) {
       if (existing.value.outcomeStatus === null) {
@@ -331,8 +356,25 @@ const makeProductRun = Effect.gen(function* () {
         commandId: existing.value.commandId,
       } as const);
     }
+    // The operator's call/spend ceiling is enforced before any lease is held or
+    // call dispatched. A granted override lifts it for this plan.
+    const budget = yield* store
+      .evaluatePlanBudget(plan.planId)
+      .pipe(Effect.catch(() => Effect.succeed({ exceeded: false, reasons: [] as Array<string> })));
+    if (budget.exceeded) {
+      return yield* Effect.fail({
+        kind: "budget-exceeded",
+        planId: plan.planId,
+        reasons: budget.reasons,
+      } as const);
+    }
     const { worktreePath } = yield* resolveWorktree(input.planId, input.stepId, input.projectId);
-    const acquired = yield* store.acquireWriter(worktreePath, plan.planId, input.now);
+    // A non-writer session (the prompt handoff) takes a reader lease on the
+    // project root; it must never claim the writer lease it does not use.
+    const acquired =
+      step.target.worktreePolicy.mode === "project-workspace"
+        ? yield* store.acquireReader(worktreePath, plan.planId, input.now)
+        : yield* store.acquireWriter(worktreePath, plan.planId, input.now);
     if (!acquired.ok) {
       const holderId =
         acquired.error.kind === "writer-held" ? acquired.error.holderId : plan.planId;
@@ -362,25 +404,77 @@ const makeProductRun = Effect.gen(function* () {
       worktreePath: acquired.lease.worktreePath,
       providerInstanceId: step.target.providerInstanceId,
       providerModelId: step.target.providerModelId,
-      message: step.objective,
+      message,
       state: "dispatching",
       createdAt: input.now,
       updatedAt: input.now,
     };
     yield* store.saveRunState(record);
-    return { record, message: step.objective };
+    return { record, message };
+  });
+
+  const loadPromptOutput = Effect.fn("product.loadPromptOutput")(function* (runId: string) {
+    const events = yield* store.listRunEvents(runId);
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]!;
+      if (event.kind === "assistant-message" && event.text.trim().length > 0) {
+        return event.text;
+      }
+    }
+    return undefined;
+  });
+
+  /**
+   * Compose an implementer's message from a completed prompter dependency's
+   * durable output. The output is bounded and content-hashed so the exact
+   * handoff is pinned and auditable. Returns undefined when the step has no
+   * prompter dependency (the direct-implementation path).
+   */
+  const composeHandoffMessage = Effect.fn("product.composeHandoffMessage")(function* (
+    plan: StructuredPlan,
+    step: StructuredPlan["steps"][number],
+  ) {
+    const promptStep = plan.steps.find(
+      (candidate) =>
+        (candidate.roles.includes("prompt-creator") || candidate.roles.includes("prompter")) &&
+        step.dependencies.includes(candidate.id),
+    );
+    if (!promptStep) return undefined;
+    const promptRun = yield* store.loadRunState(plan.planId, promptStep.id);
+    const output = Option.isSome(promptRun)
+      ? yield* loadPromptOutput(promptRun.value.runId)
+      : undefined;
+    if (output === undefined) {
+      return yield* Effect.fail({
+        kind: "harness-failed",
+        operation: "prompt-handoff",
+        detail: `the prompter step ${promptStep.id} produced no durable output`,
+      } as const);
+    }
+    const bounded = output.slice(0, MAX_HANDOFF_CHARS);
+    const hash = hashText(output).slice(0, 16);
+    return [
+      `Prompt handoff (sha256:${hash}, ${output.length} chars; omitted beyond ${MAX_HANDOFF_CHARS}).`,
+      "",
+      bounded,
+      "",
+      "---",
+      `Task objective: ${step.objective}`,
+    ].join("\n");
   });
 
   const createAndSend = Effect.fn("product.createAndSend")(function* (
     record: ProductRunRecord,
     projectId: string | undefined,
     now: string,
+    reasoning: string | undefined,
   ) {
     const session = yield* harness
       .createSession({
         model: {
           providerInstanceId: record.providerInstanceId,
           providerModelId: record.providerModelId,
+          ...(reasoning !== undefined ? { reasoning } : {}),
         },
         ...(projectId !== undefined ? { projectId } : {}),
         worktreePath: record.worktreePath,
@@ -414,19 +508,50 @@ const makeProductRun = Effect.gen(function* () {
     return session.sessionId;
   });
 
+  /**
+   * When a linked run fails or is cancelled, record that provisional outcome on
+   * the route ledger — but only if the route has no outcome yet, so a later
+   * acceptance/rejection always wins. Best-effort: a ledger write never derails
+   * run terminalization or blocks a decision.
+   */
+  const recordRouteTerminalOutcome = Effect.fn("product.recordRouteTerminalOutcome")(function* (
+    record: ProductRunRecord,
+    outcome: "failed" | "cancelled",
+    now: string,
+  ) {
+    const plan = yield* store
+      .loadPlan(record.planId)
+      .pipe(Effect.catch(() => Effect.succeed(Option.none<StructuredPlan>())));
+    if (Option.isNone(plan) || plan.value.routeRecordId === undefined) return;
+    const runs = yield* store
+      .listRunsByPlan(record.planId)
+      .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<ProductRunRecord>)));
+    const elapsed = Date.parse(now) - Date.parse(record.createdAt);
+    yield* store
+      .recordRouteOutcomeIfUnset(plan.value.routeRecordId, outcome, {
+        agentCalls: runs.length,
+        ...(Number.isFinite(elapsed) && elapsed >= 0 ? { latencyMs: elapsed } : {}),
+      })
+      .pipe(Effect.catch(() => Effect.void));
+  });
+
   const terminalizeRun = Effect.fn("product.terminalizeRun")(function* (
     record: ProductRunRecord,
     state: "completed" | "failed" | "cancelled",
     now: string,
     detail: string | undefined,
+    releaseLease = true,
   ) {
     const dispatch = yield* store
       .getDispatch(record.runId, record.stepId)
       .pipe(Effect.catch(() => Effect.succeed(Option.none<DispatchRecord>())));
     if (Option.isSome(dispatch)) {
-      yield* store
-        .release(dispatch.value.leaseId, dispatch.value.leaseHeartbeatToken, now)
-        .pipe(Effect.catch(() => Effect.void));
+      // Operator decisions cannot prove a silent provider has stopped writing.
+      if (releaseLease) {
+        yield* store
+          .release(dispatch.value.leaseId, dispatch.value.leaseHeartbeatToken, now)
+          .pipe(Effect.catch(() => Effect.void));
+      }
       yield* store
         .markDispatchOutcome(record.runId, record.stepId, state, now, detail)
         .pipe(Effect.catch(() => Effect.void));
@@ -440,6 +565,9 @@ const makeProductRun = Effect.gen(function* () {
         ...(detail !== undefined ? { errorDetail: detail } : {}),
       }),
     );
+    if (state === "failed" || state === "cancelled") {
+      yield* recordRouteTerminalOutcome(record, state, now);
+    }
   });
 
   const failRunAndRelease = Effect.fn("product.failRunAndRelease")(function* (
@@ -459,8 +587,9 @@ const makeProductRun = Effect.gen(function* () {
     record: ProductRunRecord,
     projectId: string | undefined,
     now: string,
+    reasoning: string | undefined,
   ) {
-    const outcome = yield* Effect.result(createAndSend(record, projectId, now));
+    const outcome = yield* Effect.result(createAndSend(record, projectId, now, reasoning));
     if (Result.isSuccess(outcome)) {
       return outcome.success;
     }
@@ -596,8 +725,9 @@ const makeProductRun = Effect.gen(function* () {
       yield* assertTargetsAndStructure(input.planId, input.stepId);
       const loaded = yield* loadApprovedStep(input.planId, input.stepId);
       yield* assertDependencies(input.planId, input.stepId, loaded.step.dependencies);
-      const { record } = yield* recordIntentAndLease(input);
-      yield* deliverOrFail(record, input.projectId, input.now);
+      const handoff = yield* composeHandoffMessage(loaded.plan, loaded.step);
+      const { record } = yield* recordIntentAndLease(input, handoff);
+      yield* deliverOrFail(record, input.projectId, input.now, loaded.step.target.reasoning);
       const events = yield* store.listRunEvents(record.runId);
       const final = yield* store.loadRunState(record.runId, record.stepId);
       if (Option.isNone(final)) {
@@ -667,6 +797,59 @@ const makeProductRun = Effect.gen(function* () {
       // request above is what tells the operator their cancel went unanswered.
     });
 
+  const forceTerminateRun: ProductRunShape["forceTerminateRun"] = (input) =>
+    Effect.gen(function* () {
+      if (!input.acknowledgeProviderMayBeLive) {
+        return yield* Effect.fail({ kind: "operator-acknowledgement-required" } as const);
+      }
+      if (input.reason.trim().length === 0) {
+        return yield* Effect.fail({ kind: "reason-required" } as const);
+      }
+      const stored = yield* store.loadRunState(input.runId, input.stepId);
+      if (Option.isNone(stored)) {
+        return yield* Effect.fail({
+          kind: "run-not-found",
+          runId: input.runId,
+          stepId: input.stepId,
+        } as const);
+      }
+      const record = stored.value;
+      if (TERMINAL_RUN_STATES.has(record.state)) {
+        return yield* Effect.fail({
+          kind: "run-already-terminal",
+          runId: input.runId,
+          stepId: input.stepId,
+          state: record.state,
+        } as const);
+      }
+      const sessionId = record.harnessSessionId ?? record.runId;
+      // Record the operator's decision first. Nothing is sent to the provider:
+      // the run is being abandoned because the provider is silent, and a resend
+      // would violate the duplicate-execution guarantee.
+      yield* store.saveRunEvent(record.runId, {
+        kind: "recovery-decision",
+        id: `recovery:${record.runId}:${record.stepId}:force-${input.decision}`,
+        at: input.now,
+        sessionId,
+        decision: input.decision === "cancelled" ? "cancel" : "fail",
+        reason: `force-terminate: ${input.reason}`,
+      } satisfies NormalizedEvent);
+      yield* store.saveRunEvent(record.runId, {
+        kind: "warning",
+        id: `${FORCE_TERMINATE_EVENT_ID}:${record.runId}:${record.stepId}`,
+        at: input.now,
+        sessionId,
+        message: FORCE_TERMINATE_MESSAGE,
+      } satisfies NormalizedEvent);
+      yield* terminalizeRun(
+        record,
+        input.decision,
+        input.now,
+        `operator force-terminated: ${input.reason}; provider stop unconfirmed, worktree remains locked`,
+        false,
+      );
+    });
+
   const decideRecovery: ProductRunShape["decideRecovery"] = (input) =>
     Effect.gen(function* () {
       const stored = yield* store.loadRunState(input.runId, input.stepId);
@@ -707,14 +890,21 @@ const makeProductRun = Effect.gen(function* () {
           return;
         }
         case "fail":
-          yield* failRunAndRelease(record, input.now, `recovery decision: fail (${input.reason})`);
+          yield* terminalizeRun(
+            record,
+            "failed",
+            input.now,
+            `recovery decision: fail (${input.reason}); provider stop unconfirmed, worktree remains locked`,
+            false,
+          );
           return;
         case "complete":
           yield* terminalizeRun(
             record,
             "completed",
             input.now,
-            `recovery decision: complete (${input.reason})`,
+            `recovery decision: complete (${input.reason}); provider stop unconfirmed, worktree remains locked`,
+            false,
           );
           return;
         case "cancel":
@@ -722,10 +912,54 @@ const makeProductRun = Effect.gen(function* () {
             record,
             "cancelled",
             input.now,
-            `recovery decision: cancel (${input.reason})`,
+            `recovery decision: cancel (${input.reason}); provider stop unconfirmed, worktree remains locked`,
+            false,
           );
           return;
       }
+    });
+
+  const confirmProviderStop: ProductRunShape["confirmProviderStop"] = (input) =>
+    Effect.gen(function* () {
+      const stored = yield* store.loadRunState(input.runId, input.stepId);
+      if (Option.isNone(stored)) {
+        return yield* Effect.fail({
+          kind: "run-not-found",
+          runId: input.runId,
+          stepId: input.stepId,
+        } as const);
+      }
+      const record = stored.value;
+      if (!TERMINAL_RUN_STATES.has(record.state) || !record.harnessSessionId) return false;
+      const dispatch = yield* store.getDispatch(record.runId, record.stepId);
+      if (Option.isNone(dispatch)) return false;
+      const snapshot = yield* harness
+        .inspectSession(record.harnessSessionId)
+        .pipe(Effect.mapError((error) => harnessError("inspect-session", error)));
+      if (Option.isNone(snapshot) || !snapshot.value.latestTurn) return false;
+      const released = yield* store.release(
+        dispatch.value.leaseId,
+        dispatch.value.leaseHeartbeatToken,
+        input.now,
+      );
+      if (!released.ok) return false;
+      yield* store.saveRunEvent(record.runId, {
+        kind: "warning",
+        id: `provider-stop-confirmed:${record.runId}:${record.stepId}`,
+        at: input.now,
+        sessionId: record.harnessSessionId,
+        message: "the provider reported a terminal turn; the worktree writer lock was released",
+      } satisfies NormalizedEvent);
+      yield* store.saveRunState(
+        withState(record, {
+          updatedAt: input.now,
+          errorDetail: record.errorDetail?.replace(
+            "provider stop unconfirmed, worktree remains locked",
+            "provider stop confirmed, worktree unlocked",
+          ),
+        }),
+      );
+      return true;
     });
 
   const refreshRun: ProductRunShape["refreshRun"] = (input) =>
@@ -748,8 +982,14 @@ const makeProductRun = Effect.gen(function* () {
         // Restart window 1/2: intent committed, T3 never contacted. Delivery is
         // proven absent by construction, so one send is allowed. A pre-delivery
         // failure becomes a durable terminal failure that releases the lease —
-        // it never lingers as an in-flight dispatch.
-        yield* Effect.result(deliverOrFail(record, record.projectId, input.now));
+        // it never lingers as an in-flight dispatch. Reasoning effort is
+        // re-derived from the immutable stored plan so a resumed dispatch uses
+        // the exact effort the operator approved.
+        const reloaded = yield* Effect.result(loadApprovedStep(record.planId, record.stepId));
+        const reasoning = Result.isSuccess(reloaded)
+          ? reloaded.success.step.target.reasoning
+          : undefined;
+        yield* Effect.result(deliverOrFail(record, record.projectId, input.now, reasoning));
         const after = yield* store.loadRunState(record.runId, record.stepId);
         if (Option.isSome(after)) record = after.value;
         const events = yield* store.listRunEvents(record.runId);
@@ -862,7 +1102,9 @@ const makeProductRun = Effect.gen(function* () {
     answerQuestion,
     answerPermission,
     cancelRun,
+    forceTerminateRun,
     decideRecovery,
+    confirmProviderStop,
     refreshRun,
     reconcile,
   };

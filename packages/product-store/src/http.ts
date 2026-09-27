@@ -30,6 +30,7 @@ export const RiskNoteWire = Schema.Struct({
 export const WorktreePolicyWire = Schema.Union([
   Schema.Struct({ mode: Schema.Literal("existing"), worktreePath: Schema.String }),
   Schema.Struct({ mode: Schema.Literal("create-isolated") }),
+  Schema.Struct({ mode: Schema.Literal("project-workspace") }),
 ]);
 
 export const SessionPolicyWire = Schema.Struct({
@@ -84,6 +85,11 @@ export const PlanApprovalWire = Schema.Struct({
   planFingerprint: Schema.optional(Schema.String),
 });
 
+export const ExecutionBudgetWire = Schema.Struct({
+  maxAgentCalls: Schema.optional(Schema.Number),
+  maxCostUsd: Schema.optional(Schema.Number),
+});
+
 export const StructuredPlanWire = Schema.Struct({
   planId: Schema.String,
   objective: Schema.String,
@@ -92,6 +98,28 @@ export const StructuredPlanWire = Schema.Struct({
   approval: PlanApprovalWire,
   requestedPermissions: Schema.Array(PermissionRequestWire),
   risks: Schema.Array(RiskNoteWire),
+  /** Links this plan to the deterministic route proposal it implements. */
+  routeRecordId: Schema.optional(Schema.String),
+  /** The operator's ceiling on additional agent calls and reported spend. */
+  budget: Schema.optional(ExecutionBudgetWire),
+});
+
+export const PlanBudgetWire = Schema.Struct({
+  budget: Schema.optional(ExecutionBudgetWire),
+  dispatchedCalls: Schema.Number,
+  reportedCostUsd: Schema.optional(Schema.Number),
+  override: Schema.optional(
+    Schema.Struct({
+      grantedAt: Schema.String,
+      grantedBy: Schema.optional(Schema.String),
+      reason: Schema.String,
+    }),
+  ),
+});
+
+export const BudgetOverrideRequestWire = Schema.Struct({
+  reason: Schema.String,
+  grantedBy: Schema.optional(Schema.String),
 });
 
 export const TrustedCheckConfigWire = Schema.Struct({
@@ -279,6 +307,21 @@ const NormalizedEventBase = Schema.Struct({
   sessionId: Schema.String,
 });
 
+/** Provider-reported usage for one turn; every count is optional and honest. */
+export const NormalizedUsageWire = Schema.Struct({
+  status: Schema.Union([
+    Schema.Literal("complete"),
+    Schema.Literal("partial"),
+    Schema.Literal("unavailable"),
+  ]),
+  inputTokens: Schema.optional(Schema.Number),
+  outputTokens: Schema.optional(Schema.Number),
+  cachedInputTokens: Schema.optional(Schema.Number),
+  cacheCreationTokens: Schema.optional(Schema.Number),
+  reasoningTokens: Schema.optional(Schema.Number),
+  totalCostUsd: Schema.optional(Schema.Number),
+});
+
 export const NormalizedEventWire = Schema.Union([
   Schema.Struct({
     ...NormalizedEventBase.fields,
@@ -360,10 +403,12 @@ export const NormalizedEventWire = Schema.Union([
     ...NormalizedEventBase.fields,
     kind: Schema.Literal("cancelled"),
     reason: Schema.optional(Schema.String),
+    usage: Schema.optional(NormalizedUsageWire),
   }),
   Schema.Struct({
     ...NormalizedEventBase.fields,
     kind: Schema.Literal("completed"),
+    usage: Schema.optional(NormalizedUsageWire),
   }),
   Schema.Struct({
     ...NormalizedEventBase.fields,
@@ -429,6 +474,12 @@ export const DecideRecoveryRequestWire = Schema.Struct({
   reason: Schema.String,
 });
 
+export const ForceTerminateRequestWire = Schema.Struct({
+  decision: Schema.Union([Schema.Literal("cancelled"), Schema.Literal("failed")]),
+  reason: Schema.String,
+  acknowledgeProviderMayBeLive: Schema.Boolean,
+});
+
 export const ReviewedFileWire = Schema.Struct({
   filePath: Schema.String,
   patchHash: Schema.String,
@@ -447,6 +498,90 @@ export const MergeReadinessWire = Schema.Struct({
   reasons: Schema.Array(Schema.String),
 });
 
+const BrowserLocatorWire = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("role"),
+    role: Schema.String,
+    name: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("text"),
+    text: Schema.String,
+    exact: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({ kind: Schema.Literal("testId"), testId: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("css"), selector: Schema.String }),
+]);
+
+const BrowserActionWire = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("goto"), url: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("click"), locator: BrowserLocatorWire }),
+  Schema.Struct({
+    kind: Schema.Literal("fill"),
+    locator: BrowserLocatorWire,
+    value: Schema.String,
+  }),
+  Schema.Struct({ kind: Schema.Literal("press"), key: Schema.String }),
+]);
+
+const BrowserAssertionWire = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("visible"), locator: BrowserLocatorWire }),
+  Schema.Struct({
+    kind: Schema.Literal("text"),
+    locator: BrowserLocatorWire,
+    contains: Schema.String,
+  }),
+  Schema.Struct({ kind: Schema.Literal("url"), contains: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("visual"), description: Schema.String }),
+]);
+
+const ScreenshotPolicyWire = Schema.Union([
+  Schema.Literal("never"),
+  Schema.Literal("on-failure"),
+  Schema.Literal("always"),
+]);
+
+/** A host-owned, replayable browser-check recipe saved against a run and step. */
+export const BrowserCheckRecipeWire = Schema.Struct({
+  recipeId: Schema.String,
+  runId: Schema.String,
+  stepId: Schema.String,
+  name: Schema.optional(Schema.String),
+  worktreePath: Schema.String,
+  start: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("environment-port"), port: Schema.Number }),
+    Schema.Struct({ kind: Schema.Literal("url"), url: Schema.String }),
+  ]),
+  viewport: Schema.Struct({ width: Schema.Number, height: Schema.Number }),
+  actions: Schema.Array(BrowserActionWire),
+  assertions: Schema.Array(BrowserAssertionWire),
+  screenshotPolicy: ScreenshotPolicyWire,
+});
+
+export const BrowserCheckResultWire = Schema.Union([
+  Schema.Literal("passed"),
+  Schema.Literal("failed"),
+  Schema.Literal("error"),
+  Schema.Literal("not-run"),
+]);
+
+/** What Verify shows for one recipe: its latest result and staleness. */
+export const BrowserCheckSummaryWire = Schema.Struct({
+  recipeId: Schema.String,
+  runId: Schema.String,
+  stepId: Schema.String,
+  name: Schema.String,
+  recipeFingerprint: Schema.String,
+  result: BrowserCheckResultWire,
+  stale: Schema.Boolean,
+  browserVersion: Schema.optional(Schema.String),
+  capturedAt: Schema.optional(Schema.String),
+  diffFingerprint: Schema.optional(Schema.String),
+  failureReason: Schema.optional(Schema.String),
+  artifacts: Schema.optional(Schema.Array(Schema.String)),
+  replayRecipeFingerprint: Schema.optional(Schema.String),
+});
+
 export const ReviewDetailWire = Schema.Struct({
   evidence: VerificationEvidenceWire,
   reviewedFiles: Schema.Array(ReviewedFileWire),
@@ -454,6 +589,8 @@ export const ReviewDetailWire = Schema.Struct({
   requiredCheckIds: Schema.Array(Schema.String),
   fileStatuses: Schema.Array(FileStatusWire),
   mergeReadiness: MergeReadinessWire,
+  /** Host-owned browser checks with their latest (and possibly stale) result. */
+  browserChecks: Schema.Array(BrowserCheckSummaryWire),
 });
 
 export const DiffResultWire = Schema.Struct({
@@ -526,22 +663,30 @@ export const FrameworkDefinitionWire = Schema.Struct({
   frameworkId: Schema.String,
   version: Schema.Number,
   name: Schema.String,
+  presetId: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),
   roles: Schema.Struct({
     planner: Schema.Struct({
       selector: Schema.Unknown,
       alias: Schema.optional(Schema.String),
+      effort: Schema.optional(Schema.String),
     }),
     prompter: Schema.Struct({
       selector: Schema.Unknown,
       alias: Schema.optional(Schema.String),
+      effort: Schema.optional(Schema.String),
     }),
     implementers: Schema.Array(
-      Schema.Struct({ selector: Schema.Unknown, alias: Schema.optional(Schema.String) }),
+      Schema.Struct({
+        selector: Schema.Unknown,
+        alias: Schema.optional(Schema.String),
+        effort: Schema.optional(Schema.String),
+      }),
     ),
     reviewer: Schema.Struct({
       selector: Schema.Unknown,
       alias: Schema.optional(Schema.String),
+      effort: Schema.optional(Schema.String),
     }),
   }),
   stages: Schema.Array(
@@ -561,6 +706,79 @@ export const BuildFrameworkPlanRequestWire = Schema.Struct({
   objective: Schema.String,
   planId: Schema.String,
   projectId: Schema.optional(Schema.String),
+  /** The route proposal this plan implements, when built from a suggestion. */
+  routeRecordId: Schema.optional(Schema.String),
+  /** The operator's call/spend ceiling for this plan. */
+  budget: Schema.optional(ExecutionBudgetWire),
+});
+
+export const FrameworkSelectorWire = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("exact"),
+    providerInstanceId: Schema.String,
+    providerModelId: Schema.String,
+  }),
+  Schema.Struct({ kind: Schema.Literal("capability"), capability: Schema.String }),
+]);
+
+export const FrameworkPresetRequestWire = Schema.Struct({
+  presetId: Schema.Union([
+    Schema.Literal("manual-parity"),
+    Schema.Literal("manual-parity-two-call"),
+    Schema.Literal("balanced"),
+    Schema.Literal("full-review"),
+  ]),
+  frameworkId: Schema.String,
+  version: Schema.Number,
+  alias: Schema.optional(Schema.String),
+  selectors: Schema.Struct({
+    prompter: FrameworkSelectorWire,
+    implementer: FrameworkSelectorWire,
+    reviewer: Schema.optional(FrameworkSelectorWire),
+    secondaryImplementer: Schema.optional(FrameworkSelectorWire),
+    efforts: Schema.optional(
+      Schema.Struct({
+        prompter: Schema.optional(Schema.String),
+        implementer: Schema.optional(Schema.String),
+        reviewer: Schema.optional(Schema.String),
+        secondaryImplementer: Schema.optional(Schema.String),
+      }),
+    ),
+  }),
+});
+
+export const RouteSuggestRequestWire = Schema.Struct({
+  taskType: Schema.Union([
+    Schema.Literal("quick-edit"),
+    Schema.Literal("multi-file-change"),
+    Schema.Literal("review-only"),
+    Schema.Literal("investigation"),
+    Schema.Literal("unknown"),
+  ]),
+  frameworkId: Schema.optional(Schema.String),
+  maxAgentCalls: Schema.optional(Schema.Number),
+});
+
+export const RouteRecordWire = Schema.Struct({
+  recordId: Schema.String,
+  taskType: Schema.String,
+  decisionKind: Schema.String,
+  frameworkId: Schema.optional(Schema.String),
+  presetId: Schema.optional(Schema.String),
+  reason: Schema.String,
+  createdAt: Schema.String,
+  outcome: Schema.optional(Schema.String),
+  agentCalls: Schema.optional(Schema.Number),
+  tokens: Schema.optional(Schema.Number),
+  latencyMs: Schema.optional(Schema.Number),
+});
+
+export const FrameworkPresetWire = Schema.Struct({
+  presetId: Schema.String,
+  name: Schema.String,
+  description: Schema.String,
+  expectedModelCalls: Schema.Number,
+  definition: FrameworkDefinitionWire,
 });
 
 export const RunHistoryEntryWire = Schema.Struct({
@@ -977,6 +1195,44 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
+    HttpApiEndpoint.post("saveBrowserCheck", "/api/product/runs/:planId/:stepId/browser-checks", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      payload: BrowserCheckRecipeWire,
+      success: BrowserCheckSummaryWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "runBrowserCheck",
+      "/api/product/runs/:planId/:stepId/browser-checks/:recipeId/run",
+      {
+        params: Schema.Struct({
+          planId: Schema.String,
+          stepId: Schema.String,
+          recipeId: Schema.String,
+        }),
+        success: BrowserCheckSummaryWire,
+        error: ProductHttpErrors,
+      },
+    ).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("planBudget", "/api/product/plans/:planId/budget", {
+      params: Schema.Struct({ planId: Schema.String }),
+      success: PlanBudgetWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("grantBudgetOverride", "/api/product/plans/:planId/budget-override", {
+      params: Schema.Struct({ planId: Schema.String }),
+      payload: BudgetOverrideRequestWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
     HttpApiEndpoint.post("perFileDiff", "/api/product/runs/:planId/:stepId/diff", {
       params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
       payload: Schema.Struct({ path: Schema.String }),
@@ -1004,6 +1260,21 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
       params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
       payload: DecideRecoveryRequestWire,
       success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("forceTerminateRun", "/api/product/runs/:planId/:stepId/force-terminate", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      payload: ForceTerminateRequestWire,
+      success: Schema.Void,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("confirmProviderStop", "/api/product/runs/:planId/:stepId/provider-stop", {
+      params: Schema.Struct({ planId: Schema.String, stepId: Schema.String }),
+      success: Schema.Boolean,
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )
@@ -1085,6 +1356,26 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
         plan: Schema.Unknown,
         planFingerprint: Schema.String,
       }),
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("instantiateFrameworkPreset", "/api/product/frameworks/presets", {
+      payload: FrameworkPresetRequestWire,
+      success: FrameworkPresetWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.post("suggestRoute", "/api/product/routing/suggest", {
+      payload: RouteSuggestRequestWire,
+      success: Schema.Unknown,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("listRouteRecords", "/api/product/routing/records", {
+      success: Schema.Array(RouteRecordWire),
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )

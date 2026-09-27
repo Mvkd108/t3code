@@ -91,6 +91,20 @@ const makeProductDispatch = Effect.gen(function* () {
         } as const);
       }
 
+      // The operator's call/spend ceiling is enforced before any lease is held.
+      const budget = yield* store
+        .evaluatePlanBudget(plan.planId)
+        .pipe(
+          Effect.catch(() => Effect.succeed({ exceeded: false, reasons: [] as Array<string> })),
+        );
+      if (budget.exceeded) {
+        return yield* Effect.fail({
+          kind: "budget-exceeded",
+          planId: plan.planId,
+          reasons: budget.reasons,
+        } as const);
+      }
+
       const acquired = yield* store.acquireWriter(worktreePath, plan.planId, input.now);
       if (!acquired.ok) {
         const holderId =

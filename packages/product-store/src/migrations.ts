@@ -276,6 +276,82 @@ export const runProductStoreMigrations = Effect.fn(function* () {
   `;
   });
 
+  // Deterministic routing ledger. Every proposed route is recorded with its
+  // reason; outcome and cost are filled in when a real run links to it. No
+  // secrets: the route is server-generated ids and a reason string.
+  const createReviewRouteRecords = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+    CREATE TABLE IF NOT EXISTS review_route_records (
+      record_id TEXT PRIMARY KEY,
+      task_type TEXT NOT NULL,
+      decision_kind TEXT NOT NULL,
+      framework_id TEXT,
+      preset_id TEXT,
+      reason TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      outcome TEXT,
+      agent_calls INTEGER,
+      tokens INTEGER,
+      latency_ms INTEGER
+    )
+  `;
+  });
+
+  // Browser-check recipes and their bounded evidence. A recipe is host-owned and
+  // replayable; evidence is bound to the Git diff fingerprint it ran against, so
+  // a changed code revision makes it stale. No secrets: URLs are sanitized before
+  // they reach a recipe or an evidence record.
+  const createReviewBrowserChecks = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+    CREATE TABLE IF NOT EXISTS review_browser_recipes (
+      recipe_id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      step_id TEXT NOT NULL,
+      name TEXT,
+      recipe_json TEXT NOT NULL,
+      recipe_fingerprint TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `;
+    yield* sql`
+    CREATE INDEX IF NOT EXISTS review_browser_recipes_run
+      ON review_browser_recipes (run_id, step_id)
+  `;
+    yield* sql`
+    CREATE TABLE IF NOT EXISTS review_browser_evidence (
+      evidence_id TEXT PRIMARY KEY,
+      recipe_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      step_id TEXT NOT NULL,
+      evidence_json TEXT NOT NULL,
+      result TEXT NOT NULL,
+      diff_fingerprint TEXT NOT NULL,
+      captured_at TEXT NOT NULL
+    )
+  `;
+    yield* sql`
+    CREATE INDEX IF NOT EXISTS review_browser_evidence_run
+      ON review_browser_evidence (run_id, step_id)
+  `;
+  });
+
+  // Operator approvals to exceed a plan's execution budget. A granted override
+  // lifts the ceiling for that plan; it is durable and auditable, never a silent
+  // bypass.
+  const createReviewBudgetOverrides = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+    CREATE TABLE IF NOT EXISTS review_budget_overrides (
+      plan_id TEXT PRIMARY KEY,
+      granted_at TEXT NOT NULL,
+      granted_by TEXT,
+      reason TEXT NOT NULL
+    )
+  `;
+  });
+
   const migrations = {
     "1_CreateReviewStore": createReviewStoreTables,
     "2_CreateReviewRuns": createReviewRunTables,
@@ -287,6 +363,9 @@ export const runProductStoreMigrations = Effect.fn(function* () {
     "8_AddCoordinatorPendingRequestIds": addCoordinatorPendingRequestIds,
     "9_CreateReviewArchivedWorktrees": createReviewArchivedWorktrees,
     "10_CreateReviewReviewedFiles": createReviewReviewedFiles,
+    "11_CreateReviewRouteRecords": createReviewRouteRecords,
+    "12_CreateReviewBrowserChecks": createReviewBrowserChecks,
+    "13_CreateReviewBudgetOverrides": createReviewBudgetOverrides,
   };
 
   yield* Migrator.make({})({

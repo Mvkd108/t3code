@@ -12,6 +12,7 @@
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
 
 import { annotateEnvironmentRequest, requireEnvironmentScope } from "../auth/http.ts";
@@ -22,9 +23,13 @@ import {
   ProductRun,
   ProductStore,
 } from "@review-workspace-next/product-store";
-import { Harness } from "@review-workspace-next/harness";
+import { Harness, summarizeRunUsage } from "@review-workspace-next/harness";
 import { Verification } from "./verification.ts";
 import { ProjectReview } from "./projectReview.ts";
+import { BrowserChecks } from "./browserChecks.ts";
+
+/** Monotonic suffix so two route records in one process never collide. */
+let routeRecordSeq = 0;
 import {
   ProductHttpApi,
   ProductHttpConflictError,
@@ -93,6 +98,44 @@ const failVerification = (
   return failInternal(operation, cause);
 };
 
+/**
+ * Browser-check failures are operator-visible: an unknown recipe is a 404, a
+ * recipe the host refuses or a missing premise (no verification evidence) is a
+ * refused request, and a missing preview runtime is a conflict rather than a
+ * server fault.
+ */
+const failBrowserCheck = (
+  operation: string,
+  error: unknown,
+): Effect.Effect<never, ProductHttpFailure> => {
+  const kind =
+    typeof error === "object" && error !== null && "kind" in error
+      ? (error as { kind: unknown }).kind
+      : undefined;
+  switch (kind) {
+    case "unknown-recipe":
+      return Effect.fail(notFound("browser-check"));
+    case "invalid-recipe": {
+      const detail = (error as { detail?: unknown }).detail;
+      return Effect.fail(validation(typeof detail === "string" ? detail : "invalid browser check"));
+    }
+    case "no-evidence": {
+      const detail = (error as { detail?: unknown }).detail;
+      return Effect.fail(
+        validation(typeof detail === "string" ? detail : "no verification evidence"),
+      );
+    }
+    case "no-host": {
+      const detail = (error as { detail?: unknown }).detail;
+      return Effect.fail(
+        conflict(typeof detail === "string" ? detail : "no preview runtime is connected"),
+      );
+    }
+    default:
+      return failInternal(operation, error);
+  }
+};
+
 const failDispatch = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
   if (typeof error === "object" && error !== null && "kind" in error) {
     const kind = (error as { kind: unknown }).kind;
@@ -106,6 +149,8 @@ const failDispatch = (error: unknown): Effect.Effect<never, ProductHttpFailure> 
           return Effect.fail(validation(`dispatch refused: ${kind}`));
         case "lease-held":
           return Effect.fail(conflict("lease-held"));
+        case "budget-exceeded":
+          return Effect.fail(conflict("budget-exceeded"));
         case "already-dispatched":
           return Effect.fail(conflict("already-dispatched"));
         case "duplicate-command":
@@ -137,8 +182,15 @@ const failRun = (error: unknown): Effect.Effect<never, ProductHttpFailure> => {
           return Effect.fail(notFound("run"));
         case "recovery-not-pending":
           return Effect.fail(conflict("recovery-not-pending"));
+        case "run-already-terminal":
+          return Effect.fail(conflict("run-already-terminal"));
+        case "operator-acknowledgement-required":
+        case "reason-required":
+          return Effect.fail(validation(`run refused: ${kind}`));
         case "lease-held":
           return Effect.fail(conflict("lease-held"));
+        case "budget-exceeded":
+          return Effect.fail(conflict("budget-exceeded"));
         case "already-dispatched":
           return Effect.fail(conflict("already-dispatched"));
         case "duplicate-command":
@@ -243,6 +295,7 @@ export const productHttpApiLayer = HttpApiBuilder.group(
     const coordinator = yield* Coordinator;
     const scheduler = yield* PipelineScheduler;
     const projectReview = yield* ProjectReview;
+    const browserChecks = yield* Effect.serviceOption(BrowserChecks);
 
     return handlers
       .handle(
@@ -554,6 +607,49 @@ export const productHttpApiLayer = HttpApiBuilder.group(
           yield* store
             .saveAcceptance(acceptance)
             .pipe(Effect.catch((cause) => failInternal("product.saveAcceptance", cause)));
+          // Link the deterministic route ledger to the real outcome. Best-effort:
+          // a missing route link or a failed update must never undo or block an
+          // acceptance the operator already made. Cost is honest — dispatched
+          // calls, elapsed time, and the provider-reported tokens that actually
+          // reached the run events; unknown stays unknown.
+          const acceptedPlan = yield* store
+            .loadPlan(acceptance.runId)
+            .pipe(Effect.catch(() => Effect.succeed(Option.none())));
+          if (Option.isSome(acceptedPlan) && acceptedPlan.value.routeRecordId !== undefined) {
+            const routeRecordId = acceptedPlan.value.routeRecordId;
+            const planRuns = yield* store
+              .listRunsByPlan(acceptance.runId)
+              .pipe(Effect.catch(() => Effect.succeed([])));
+            const agentCalls =
+              planRuns.length > 0 ? planRuns.length : acceptedPlan.value.steps.length;
+            let latencyMs: number | undefined;
+            if (acceptance.stepId) {
+              const run = yield* store
+                .loadRunState(acceptance.runId, acceptance.stepId)
+                .pipe(Effect.catch(() => Effect.succeed(Option.none())));
+              if (Option.isSome(run)) {
+                const elapsed = Date.parse(acceptance.decidedAt) - Date.parse(run.value.createdAt);
+                if (Number.isFinite(elapsed) && elapsed >= 0) latencyMs = elapsed;
+              }
+            }
+            let tokens = 0;
+            for (const planRun of planRuns) {
+              const events = yield* store
+                .listRunEvents(planRun.runId)
+                .pipe(Effect.catch(() => Effect.succeed([])));
+              const totals = summarizeRunUsage(events);
+              if (totals !== undefined) tokens += totals.inputTokens + totals.outputTokens;
+            }
+            yield* store
+              .recordRouteOutcome(routeRecordId, acceptance.accepted ? "accepted" : "rejected", {
+                agentCalls,
+                ...(tokens > 0 ? { tokens } : {}),
+                ...(latencyMs !== undefined ? { latencyMs } : {}),
+              })
+              .pipe(
+                Effect.catch((cause) => Effect.logWarning("route outcome link failed", { cause })),
+              );
+          }
         }),
       )
       .handle(
@@ -697,6 +793,86 @@ export const productHttpApiLayer = HttpApiBuilder.group(
         }),
       )
       .handle(
+        "saveBrowserCheck",
+        Effect.fn("product.saveBrowserCheck")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          if (Option.isNone(browserChecks)) {
+            return yield* Effect.fail(validation("browser checks are not available"));
+          }
+          return yield* browserChecks.value
+            .saveRecipe(args.payload as Domain.BrowserCheckRecipe, now)
+            .pipe(Effect.catch((error) => failBrowserCheck("product.saveBrowserCheck", error)));
+        }),
+      )
+      .handle(
+        "runBrowserCheck",
+        Effect.fn("product.runBrowserCheck")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          if (Option.isNone(browserChecks)) {
+            return yield* Effect.fail(validation("browser checks are not available"));
+          }
+          return yield* browserChecks.value
+            .run(args.params.planId, args.params.stepId, args.params.recipeId, now)
+            .pipe(Effect.catch((error) => failBrowserCheck("product.runBrowserCheck", error)));
+        }),
+      )
+      .handle(
+        "planBudget",
+        Effect.fn("product.planBudget")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const planOption = yield* store
+            .loadPlan(args.params.planId)
+            .pipe(Effect.catch((cause) => failInternal("product.planBudget.plan", cause)));
+          if (Option.isNone(planOption)) {
+            return yield* notFound("plan");
+          }
+          const plan = planOption.value;
+          const runs = yield* store
+            .listRunsByPlan(args.params.planId)
+            .pipe(Effect.catch((cause) => failInternal("product.planBudget.runs", cause)));
+          let reportedCostUsd: number | undefined;
+          for (const run of runs) {
+            const events = yield* store
+              .listRunEvents(run.runId)
+              .pipe(Effect.catch(() => Effect.succeed([])));
+            const totals = summarizeRunUsage(events);
+            if (totals?.totalCostUsd !== undefined) {
+              reportedCostUsd = (reportedCostUsd ?? 0) + totals.totalCostUsd;
+            }
+          }
+          const override = yield* store
+            .loadBudgetOverride(args.params.planId)
+            .pipe(Effect.catch((cause) => failInternal("product.planBudget.override", cause)));
+          return {
+            ...(plan.budget !== undefined ? { budget: plan.budget } : {}),
+            dispatchedCalls: runs.length,
+            ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
+            ...(Option.isSome(override) ? { override: override.value } : {}),
+          };
+        }),
+      )
+      .handle(
+        "grantBudgetOverride",
+        Effect.fn("product.grantBudgetOverride")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          yield* store
+            .saveBudgetOverride(
+              args.params.planId,
+              now,
+              args.payload.reason,
+              args.payload.grantedBy,
+            )
+            .pipe(Effect.catch((cause) => failInternal("product.grantBudgetOverride", cause)));
+        }),
+      )
+      .handle(
         "perFileDiff",
         Effect.fn("product.perFileDiff")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
@@ -748,6 +924,35 @@ export const productHttpApiLayer = HttpApiBuilder.group(
               reason: args.payload.reason,
               now,
             })
+            .pipe(Effect.catch((error) => failRun(error)));
+        }),
+      )
+      .handle(
+        "forceTerminateRun",
+        Effect.fn("product.forceTerminateRun")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          yield* productRun
+            .forceTerminateRun({
+              runId: args.params.planId,
+              stepId: args.params.stepId,
+              decision: args.payload.decision,
+              reason: args.payload.reason,
+              acknowledgeProviderMayBeLive: args.payload.acknowledgeProviderMayBeLive,
+              now,
+            })
+            .pipe(Effect.catch((error) => failRun(error)));
+        }),
+      )
+      .handle(
+        "confirmProviderStop",
+        Effect.fn("product.confirmProviderStop")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          return yield* productRun
+            .confirmProviderStop({ runId: args.params.planId, stepId: args.params.stepId, now })
             .pipe(Effect.catch((error) => failRun(error)));
         }),
       )
@@ -941,6 +1146,12 @@ export const productHttpApiLayer = HttpApiBuilder.group(
             objective: args.payload.objective,
             planId: args.payload.planId,
             ...(args.payload.projectId !== undefined ? { projectId: args.payload.projectId } : {}),
+            ...(args.payload.routeRecordId !== undefined
+              ? { routeRecordId: args.payload.routeRecordId }
+              : {}),
+            ...(args.payload.budget !== undefined
+              ? { budget: args.payload.budget as Domain.ExecutionBudget }
+              : {}),
             createdAt: now,
           });
           if (!built.ok) {
@@ -953,6 +1164,109 @@ export const productHttpApiLayer = HttpApiBuilder.group(
             plan: built.plan,
             planFingerprint: Domain.computePlanFingerprint(built.plan),
           };
+        }),
+      )
+      .handle(
+        "instantiateFrameworkPreset",
+        Effect.fn("product.instantiateFrameworkPreset")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          const selector = args.payload.selectors;
+          const outcome = (() => {
+            try {
+              return {
+                ok: true as const,
+                value: Domain.instantiateFrameworkPreset({
+                  presetId: args.payload.presetId,
+                  frameworkId: args.payload.frameworkId,
+                  version: args.payload.version,
+                  createdAt: now,
+                  ...(args.payload.alias !== undefined ? { alias: args.payload.alias } : {}),
+                  selectors: {
+                    prompter: selector.prompter,
+                    implementer: selector.implementer,
+                    ...(selector.reviewer !== undefined ? { reviewer: selector.reviewer } : {}),
+                    ...(selector.secondaryImplementer !== undefined
+                      ? { secondaryImplementer: selector.secondaryImplementer }
+                      : {}),
+                    ...(selector.efforts !== undefined ? { efforts: selector.efforts } : {}),
+                  },
+                }),
+              };
+            } catch (cause) {
+              return { ok: false as const, detail: String(cause) };
+            }
+          })();
+          if (!outcome.ok) {
+            return yield* Effect.fail(validation(`preset refused: ${outcome.detail}`));
+          }
+          const preset = outcome.value;
+          return {
+            presetId: preset.presetId,
+            name: preset.name,
+            description: preset.description,
+            expectedModelCalls: preset.expectedModelCalls,
+            definition: preset.definition,
+          };
+        }),
+      )
+      .handle(
+        "suggestRoute",
+        Effect.fn("product.suggestRoute")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const frameworks = yield* store
+            .listFrameworks()
+            .pipe(Effect.catch((cause) => failInternal("product.suggestRoute.load", cause)));
+          const routingFrameworks = frameworks.map((framework) => ({
+            frameworkId: framework.frameworkId,
+            ...(framework.presetId !== undefined ? { presetId: framework.presetId } : {}),
+            expectedAgentCalls: Domain.expectedFrameworkCalls(framework),
+          }));
+          const policy = {
+            ...Domain.DEFAULT_ROUTING_POLICY,
+            ...(args.payload.maxAgentCalls !== undefined
+              ? { budget: { maxAgentCalls: args.payload.maxAgentCalls } }
+              : {}),
+          };
+          const explanation = Domain.explainRoute({
+            taskType: args.payload.taskType,
+            ...(args.payload.frameworkId !== undefined
+              ? { preference: { frameworkId: args.payload.frameworkId } }
+              : {}),
+            frameworks: routingFrameworks,
+            policy,
+          });
+          const now = yield* nowIso;
+          routeRecordSeq += 1;
+          const recordId = `route-${now}-${routeRecordSeq}`;
+          yield* store
+            .appendRouteRecord({
+              recordId,
+              taskType: args.payload.taskType,
+              decisionKind: explanation.decision.kind,
+              ...(explanation.decision.kind !== "no-route"
+                ? { frameworkId: explanation.decision.frameworkId }
+                : {}),
+              ...(explanation.decision.kind === "routed"
+                ? { presetId: explanation.decision.presetId }
+                : {}),
+              reason: explanation.decision.reason,
+              createdAt: now,
+            })
+            .pipe(Effect.catch((cause) => failInternal("product.suggestRoute.record", cause)));
+          return { ...explanation, recordId };
+        }),
+      )
+      .handle(
+        "listRouteRecords",
+        Effect.fn("product.listRouteRecords")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          return yield* store
+            .listRouteRecords(50)
+            .pipe(Effect.catch((cause) => failInternal("product.listRouteRecords", cause)));
         }),
       )
       .handle(

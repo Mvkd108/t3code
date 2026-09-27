@@ -48,6 +48,7 @@ import { makeSqlitePersistenceLive } from "../src/persistence/Layers/Sqlite.ts";
 import { productHttpApiLayer } from "../src/product/http.ts";
 import { VerificationLive } from "../src/product/verification.ts";
 import { ProjectReviewLive } from "../src/product/projectReview.ts";
+import { BrowserChecksLive, BrowserCheckExecutor } from "../src/product/browserChecks.ts";
 
 const OPERATOR_SCOPES = new Set([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
 
@@ -462,7 +463,7 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
         };
         assert.equal(beforeBody.run.state, "needs-recovery-decision");
 
-        // The operator decides: fail. The lease is released.
+        // The operator decides: fail. The lease stays held until provider stop is proven.
         const decide = yield* jsonPost(
           `${baseUrl}/api/product/runs/plan-recovery-1/impl-0/recovery`,
           {
@@ -489,6 +490,232 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
           { decision: "cancel", reason: "too late" },
         );
         assert.equal(second.status, 409);
+
+        // A silent run can be force-terminated after acknowledgement. Its
+        // worktree lease remains held because the provider may still be live.
+        yield* Effect.provide(
+          Effect.gen(function* () {
+            const store = yield* ProductStore;
+            const acquired = yield* store.acquireWriter(
+              "C:/repo/force-wt",
+              "plan-force-1",
+              "2026-09-10T00:00:00.000Z",
+            );
+            if (!acquired.ok) throw new Error("expected lease");
+            yield* store.recordDispatch({
+              runId: "plan-force-1",
+              stepId: "impl-0",
+              planId: "plan-force-1",
+              commandId: "cmd-force",
+              threadId: "",
+              worktreePath: "C:/repo/force-wt",
+              providerInstanceId: "codex",
+              providerModelId: "gpt-5-codex",
+              dispatchedAt: "2026-09-10T00:00:00.000Z",
+              leaseId: acquired.lease.leaseId,
+              leaseHeartbeatToken: acquired.lease.heartbeatToken,
+              outcomeStatus: null,
+            });
+            yield* store.saveRunState({
+              runId: "plan-force-1",
+              planId: "plan-force-1",
+              stepId: "impl-0",
+              planFingerprint: "force-fingerprint",
+              commandId: "cmd-force",
+              projectId: "project-1",
+              harnessSessionId: "session-force",
+              worktreePath: "C:/repo/force-wt",
+              providerInstanceId: "codex",
+              providerModelId: "gpt-5-codex",
+              message: "implement: add a small feature",
+              state: "running",
+              createdAt: "2026-09-10T00:00:00.000Z",
+              updatedAt: "2026-09-10T00:00:00.000Z",
+            });
+          }),
+          seedLayer,
+        );
+
+        const noAck = yield* jsonPost(
+          `${baseUrl}/api/product/runs/plan-force-1/impl-0/force-terminate`,
+          {
+            decision: "cancelled",
+            reason: "provider silent",
+            acknowledgeProviderMayBeLive: false,
+          },
+        );
+        assert.equal(noAck.status, 400, `unacknowledged force-terminate ${noAck.status}`);
+
+        const forced = yield* jsonPost(
+          `${baseUrl}/api/product/runs/plan-force-1/impl-0/force-terminate`,
+          {
+            decision: "cancelled",
+            reason: "provider silent for twenty minutes",
+            acknowledgeProviderMayBeLive: true,
+          },
+        );
+        assert.equal(forced.status, 200, `force-terminate status ${forced.status}`);
+        const forcedAfter = yield* HttpClient.get(
+          `${baseUrl}/api/product/runs/plan-force-1/impl-0`,
+        );
+        const forcedBody = (yield* forcedAfter.json) as {
+          readonly run: { readonly state: string };
+          readonly events: ReadonlyArray<{ readonly kind: string }>;
+        };
+        assert.equal(forcedBody.run.state, "cancelled");
+        assert.equal(
+          forcedBody.events.some((event) => event.kind === "recovery-decision"),
+          true,
+        );
+        const unconfirmed = yield* jsonPost(
+          `${baseUrl}/api/product/runs/plan-force-1/impl-0/provider-stop`,
+          {},
+        );
+        assert.equal(unconfirmed.status, 200);
+        assert.equal((yield* unconfirmed.json) as boolean, false);
+
+        // Framework presets instantiate server-side from the operator's exact
+        // selectors. Manual parity dispatches one call and no reviewer.
+        const preset = yield* jsonPost(`${baseUrl}/api/product/frameworks/presets`, {
+          presetId: "manual-parity",
+          frameworkId: "framework-manual",
+          version: 1,
+          selectors: {
+            prompter: {
+              kind: "exact",
+              providerInstanceId: "codex",
+              providerModelId: "gpt-5.6-sol",
+            },
+            implementer: {
+              kind: "exact",
+              providerInstanceId: "codex",
+              providerModelId: "gpt-5.3-codex",
+            },
+            efforts: { prompter: "high", implementer: "low" },
+          },
+        });
+        assert.equal(preset.status, 200, `preset status ${preset.status}`);
+        const presetBody = (yield* preset.json) as {
+          readonly expectedModelCalls: number;
+          readonly definition: {
+            readonly stages: ReadonlyArray<{ readonly role: string }>;
+            readonly roles: {
+              readonly prompter: { readonly effort?: string };
+              readonly implementers: ReadonlyArray<{ readonly effort?: string }>;
+            };
+          };
+        };
+        assert.equal(presetBody.expectedModelCalls, 1);
+        assert.equal(
+          presetBody.definition.stages.some((stage) => stage.role === "reviewer"),
+          false,
+        );
+        // The pinned effort survives the wire into the definition.
+        assert.equal(presetBody.definition.roles.prompter.effort, "high");
+        assert.equal(presetBody.definition.roles.implementers[0]?.effort, "low");
+
+        // The deterministic router routes a quick edit to the saved Direct
+        // framework; explicit choices and availability are the only inputs.
+        const savePreset = yield* jsonPost(
+          `${baseUrl}/api/product/frameworks`,
+          presetBody.definition,
+        );
+        assert.equal(savePreset.status, 200, `save preset status ${savePreset.status}`);
+        const route = yield* jsonPost(`${baseUrl}/api/product/routing/suggest`, {
+          taskType: "quick-edit",
+        });
+        assert.equal(route.status, 200, `route status ${route.status}`);
+        const routeBody = (yield* route.json) as {
+          readonly decision: { readonly kind: string; readonly frameworkId?: string };
+          readonly candidates: ReadonlyArray<{ readonly frameworkId: string }>;
+        };
+        assert.equal(routeBody.decision.kind, "routed");
+        assert.equal(routeBody.decision.frameworkId, "framework-manual");
+        assert.equal(
+          routeBody.candidates.some((candidate) => candidate.frameworkId === "framework-manual"),
+          true,
+        );
+
+        // The proposal is recorded in the durable ledger with no secrets.
+        const records = yield* HttpClient.get(`${baseUrl}/api/product/routing/records`);
+        assert.equal(records.status, 200, `records status ${records.status}`);
+        const recordsBody = (yield* records.json) as ReadonlyArray<{
+          readonly recordId: string;
+          readonly decisionKind: string;
+          readonly reason: string;
+        }>;
+        assert.equal(recordsBody.length >= 1, true);
+        assert.equal(
+          recordsBody.some((record) => record.decisionKind === "routed"),
+          true,
+        );
+
+        // The two-call Manual parity preset builds a plan whose project-workspace
+        // prompt step survives the HTTP save path (wire union includes the mode).
+        const twoCall = yield* jsonPost(`${baseUrl}/api/product/frameworks/presets`, {
+          presetId: "manual-parity-two-call",
+          frameworkId: "framework-parity",
+          version: 1,
+          selectors: {
+            prompter: {
+              kind: "exact",
+              providerInstanceId: "codex",
+              providerModelId: "gpt-5-codex",
+            },
+            implementer: {
+              kind: "exact",
+              providerInstanceId: "codex",
+              providerModelId: "gpt-5-codex",
+            },
+          },
+        });
+        assert.equal(twoCall.status, 200, `two-call preset status ${twoCall.status}`);
+        const twoCallBody = (yield* twoCall.json) as { readonly definition: unknown };
+        const saveTwoCall = yield* jsonPost(
+          `${baseUrl}/api/product/frameworks`,
+          twoCallBody.definition,
+        );
+        assert.equal(saveTwoCall.status, 200, `save two-call status ${saveTwoCall.status}`);
+        const built = yield* jsonPost(`${baseUrl}/api/product/frameworks/framework-parity/build`, {
+          objective: "add parity",
+          planId: "plan-parity",
+          projectId: "project-1",
+        });
+        assert.equal(built.status, 200, `build parity status ${built.status}`);
+        const parityBuiltBody = (yield* built.json) as {
+          readonly plan: {
+            readonly steps: ReadonlyArray<{
+              readonly id: string;
+              readonly roles: ReadonlyArray<string>;
+              readonly target: { readonly worktreePolicy: { readonly mode: string } };
+            }>;
+          };
+        };
+        const promptStep = parityBuiltBody.plan.steps.find((step) => step.id === "prompt");
+        assert.ok(promptStep);
+        assert.equal(promptStep.roles.includes("prompt-creator"), true);
+        assert.equal(promptStep.target.worktreePolicy.mode, "project-workspace");
+
+        // A balanced preset without a reviewer selector is refused (400): a
+        // preset may never invent one.
+        const badPreset = yield* jsonPost(`${baseUrl}/api/product/frameworks/presets`, {
+          presetId: "balanced",
+          frameworkId: "framework-bad",
+          version: 1,
+          selectors: {
+            prompter: {
+              kind: "exact",
+              providerInstanceId: "codex",
+              providerModelId: "gpt-5.6-sol",
+            },
+            implementer: {
+              kind: "exact",
+              providerInstanceId: "codex",
+              providerModelId: "gpt-5.3-codex",
+            },
+          },
+        });
+        assert.equal(badPreset.status, 400, `bad preset status ${badPreset.status}`);
 
         // The project-first review surface is wired and authenticated: an
         // unknown project is a 404, and archive of an unknown project is a 404.
@@ -632,6 +859,7 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
           objective: "add a feature",
           planId: "plan-built-1",
           projectId: "project-1",
+          routeRecordId: "route-http-1",
         });
         assert.equal(build.status, 200);
         const builtBody = (yield* build.json) as {
@@ -640,6 +868,7 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
             readonly steps: ReadonlyArray<{
               readonly target: { readonly providerModelId: string };
             }>;
+            readonly routeRecordId?: string;
           };
           readonly planFingerprint: string;
         };
@@ -647,6 +876,8 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
         assert.equal(builtBody.plan.approval.state, "draft");
         assert.equal(builtBody.plan.steps[0]!.target.providerModelId, "gpt-5-codex");
         assert.equal(builtBody.planFingerprint.length, 64);
+        // The route link survives the build so acceptance can write the outcome back.
+        assert.equal(builtBody.plan.routeRecordId, "route-http-1");
 
         // A missing model stops the build: no silent substitution.
         const badFramework = {
@@ -673,6 +904,361 @@ it.live("recovery decisions resolve an ambiguous run over the product HTTP surfa
           projectId: "project-1",
         });
         assert.equal(buildBad.status, 400);
+      }).pipe(Effect.provide(appLayer));
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("runs a browser check over HTTP and replays it without a second interaction", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+
+      const rootDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-product-http-browser-",
+      });
+      const { stateDir, dbPath } = yield* deriveServerPaths(rootDir, undefined).pipe(
+        Effect.provideService(Path.Path, path),
+      );
+      yield* fileSystem.makeDirectory(stateDir, { recursive: true });
+      const workspaceDir = path.join(rootDir, "workspace");
+      yield* fileSystem.makeDirectory(workspaceDir, { recursive: true });
+
+      const HarnessLayer = Layer.succeed(
+        Harness,
+        makeFakeHarness(
+          makeFakeHarnessState({
+            catalogue: [
+              {
+                instanceId: "codex",
+                driver: "codex",
+                displayName: "Codex",
+                enabled: true,
+                installed: true,
+                status: "ready",
+                capabilities: ["session-resume"],
+                models: [
+                  {
+                    slug: "gpt-5-codex",
+                    name: "GPT-5 Codex",
+                    aliases: ["terra"],
+                    available: true,
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+
+      // The browser is a port: one fake session, and we count how many times the
+      // service actually opens it. A replay must not open a second one.
+      let opens = 0;
+      const executorLayer = Layer.succeed(
+        BrowserCheckExecutor,
+        BrowserCheckExecutor.of({
+          open: () =>
+            Effect.sync(() => {
+              opens += 1;
+              const session: Domain.BrowserCheckSession = {
+                browserVersion: "chromium-http",
+                navigate: async () => {},
+                click: async () => {},
+                fill: async () => {},
+                press: async () => {},
+                pageUrl: async () => "http://127.0.0.1:5173/done",
+                assertVisible: async () => true,
+                assertText: async () => true,
+                captureScreenshot: async () => null,
+              };
+              return session;
+            }),
+        }),
+      );
+
+      const routesLayer = HttpApiBuilder.layer(ProductHttpApi).pipe(
+        Layer.provide(productHttpApiLayer),
+        Layer.provide(ProductDispatchLive),
+        Layer.provide(ProductStoreLive),
+        Layer.provide(ProductRunLive.pipe(Layer.provide(ProductStoreLive))),
+        Layer.provide(VerificationLive.pipe(Layer.provide(ProductStoreLive))),
+        Layer.provide(
+          ProjectReviewLive.pipe(Layer.provide(ProductStoreLive), Layer.provide(HarnessLayer)),
+        ),
+        Layer.provide(
+          CoordinatorLive.pipe(Layer.provide(ProductStoreLive), Layer.provide(HarnessLayer)),
+        ),
+        Layer.provide(
+          Layer.succeed(
+            CoordinatorContextSupplier,
+            CoordinatorContextSupplier.of({
+              supply: () =>
+                Effect.succeed({
+                  project: { id: "project-1", workspaceRoot: workspaceDir },
+                  gitStatus: "clean",
+                  checkDefinitions: [],
+                  planSummaries: [],
+                  runSummaries: [],
+                  catalogueSummary: "codex: gpt-5-codex",
+                  now: "2026-09-10T00:00:00.000Z",
+                }),
+            }),
+          ),
+        ),
+        Layer.provide(HarnessLayer),
+        Layer.provide(
+          PipelineSchedulerLive.pipe(
+            Layer.provide(ProductRunLive),
+            Layer.provide(ProductStoreLive),
+            Layer.provide(HarnessLayer),
+            Layer.provide(makeSqlitePersistenceLive(dbPath)),
+          ),
+        ),
+        Layer.provide(
+          BrowserChecksLive.pipe(
+            Layer.provide(ProductStoreLive),
+            Layer.provide(VerificationLive.pipe(Layer.provide(ProductStoreLive))),
+            Layer.provide(executorLayer),
+          ),
+        ),
+        Layer.provide(authenticatedAuthLayer),
+      );
+      const appLayer = HttpRouter.serve(routesLayer, {
+        disableListenLog: true,
+        disableLogger: true,
+      }).pipe(
+        Layer.provideMerge(makeSqlitePersistenceLive(dbPath)),
+        Layer.provideMerge(
+          NodeHttpServer.layer(NodeHttp.createServer, {
+            host: "127.0.0.1",
+            port: 0,
+          }),
+        ),
+        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(ServerConfig.layerTest(workspaceDir, rootDir)),
+        Layer.provideMerge(FetchHttpClient.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const baseUrl = yield* Effect.gen(function* () {
+          const server = yield* HttpServer.HttpServer;
+          const address = server.address;
+          if (typeof address === "string" || !("port" in address)) {
+            assert.fail(`Expected TCP address, got ${address}`);
+          }
+          return `http://127.0.0.1:${address.port}`;
+        });
+
+        // Capture evidence so the check has a diff fingerprint to bind to.
+        const evidence: Domain.VerificationEvidence = {
+          evidenceId: "ev-browser-1",
+          runId: "plan-browser",
+          projectId: "project-1",
+          worktreePath: workspaceDir,
+          baseRef: "HEAD",
+          currentRef: "working-tree",
+          diffFingerprint: "fp-browser-1",
+          changedFiles: ["calc.py"],
+          conflicts: [],
+          trustedCheckResults: [],
+          reviewFindings: [],
+          capturedAt: "2026-09-10T00:00:00.000Z",
+        };
+        const saveEvidence = yield* jsonPost(`${baseUrl}/api/product/evidence`, evidence);
+        assert.equal(saveEvidence.status, 200, `save evidence status ${saveEvidence.status}`);
+
+        const recipe: Domain.BrowserCheckRecipe = {
+          recipeId: "recipe-http",
+          runId: "plan-browser",
+          stepId: "impl-0",
+          name: "Result page loads",
+          worktreePath: workspaceDir,
+          start: { kind: "environment-port", port: 5173 },
+          viewport: { width: 1280, height: 800 },
+          actions: [],
+          assertions: [{ kind: "url", contains: "/done" }],
+          screenshotPolicy: "never",
+        };
+        const saveRecipe = yield* jsonPost(
+          `${baseUrl}/api/product/runs/plan-browser/impl-0/browser-checks`,
+          recipe,
+        );
+        assert.equal(saveRecipe.status, 200, `save recipe status ${saveRecipe.status}`);
+
+        const first = yield* jsonPost(
+          `${baseUrl}/api/product/runs/plan-browser/impl-0/browser-checks/recipe-http/run`,
+          {},
+        );
+        assert.equal(first.status, 200, `first run status ${first.status}`);
+        const firstSummary = (yield* first.json) as {
+          readonly result: string;
+          readonly stale: boolean;
+          readonly replayRecipeFingerprint?: string;
+        };
+        assert.equal(firstSummary.result, "passed");
+        assert.equal(firstSummary.stale, false);
+        assert.equal(firstSummary.replayRecipeFingerprint, undefined);
+        assert.equal(opens, 1);
+
+        // The same recipe on unchanged code replays: no second browser session.
+        const replay = yield* jsonPost(
+          `${baseUrl}/api/product/runs/plan-browser/impl-0/browser-checks/recipe-http/run`,
+          {},
+        );
+        assert.equal(replay.status, 200, `replay status ${replay.status}`);
+        const replaySummary = (yield* replay.json) as {
+          readonly result: string;
+          readonly replayRecipeFingerprint?: string;
+        };
+        assert.equal(replaySummary.result, "passed");
+        assert.equal(typeof replaySummary.replayRecipeFingerprint, "string");
+        assert.equal(opens, 1);
+
+        // A recipe the host refuses is a refused request, not a server fault.
+        const badRecipe = {
+          ...recipe,
+          recipeId: "recipe-bad",
+          actions: [],
+          assertions: [],
+        };
+        const saveBad = yield* jsonPost(
+          `${baseUrl}/api/product/runs/plan-browser/impl-0/browser-checks`,
+          badRecipe,
+        );
+        assert.equal(saveBad.status, 400);
+
+        // Link a real plan to a deterministic route, then reject it, and prove
+        // the outcome is written back to the route ledger with honest cost.
+        const routeFramework = {
+          frameworkId: "fw-link",
+          version: 1,
+          name: "Link framework",
+          roles: {
+            planner: {
+              selector: {
+                kind: "exact",
+                providerInstanceId: "codex",
+                providerModelId: "gpt-5-codex",
+              },
+            },
+            prompter: {
+              selector: {
+                kind: "exact",
+                providerInstanceId: "codex",
+                providerModelId: "gpt-5-codex",
+              },
+            },
+            implementers: [
+              {
+                selector: {
+                  kind: "exact",
+                  providerInstanceId: "codex",
+                  providerModelId: "gpt-5-codex",
+                },
+              },
+            ],
+            reviewer: {
+              selector: {
+                kind: "exact",
+                providerInstanceId: "codex",
+                providerModelId: "gpt-5-codex",
+              },
+            },
+          },
+          stages: [
+            { role: "implementer", count: 1, dependencies: [], parallelGroup: "" },
+            { role: "reviewer", count: 1, dependencies: ["impl-0"], parallelGroup: "" },
+          ],
+          worktreeStrategy: "isolated-per-writer",
+          policy: {
+            requiredPermissions: [],
+            approvalGates: [],
+            trustedChecks: [],
+            retryLimit: 0,
+            timeoutMs: 60000,
+            questionRouting: { implementerToRoles: ["reviewer"], escalateToOperator: [] },
+            correctionRouting: "same-worktree",
+            fallback: { allowUnavailableFallbackToDefault: false },
+          },
+          createdAt: "2026-09-27T00:00:00.000Z",
+        };
+        const savedRouteFramework = yield* jsonPost(
+          `${baseUrl}/api/product/frameworks`,
+          routeFramework,
+        );
+        assert.equal(savedRouteFramework.status, 200);
+
+        const suggestion = yield* jsonPost(`${baseUrl}/api/product/routing/suggest`, {
+          taskType: "quick-edit",
+        });
+        assert.equal(suggestion.status, 200);
+        const suggestionBody = (yield* suggestion.json) as { readonly recordId?: string };
+        assert.equal(typeof suggestionBody.recordId, "string");
+
+        const builtForRoute = yield* jsonPost(`${baseUrl}/api/product/frameworks/fw-link/build`, {
+          objective: "add a linked feature",
+          planId: "plan-link-1",
+          projectId: "project-1",
+          routeRecordId: suggestionBody.recordId,
+        });
+        assert.equal(builtForRoute.status, 200, `route build status ${builtForRoute.status}`);
+
+        const rejection = yield* jsonPost(`${baseUrl}/api/product/acceptance`, {
+          runId: "plan-link-1",
+          accepted: false,
+          decidedAt: "2026-09-27T00:00:00.000Z",
+          decidedBy: "operator",
+          note: "not this route",
+        });
+        assert.equal(rejection.status, 200, `rejection status ${rejection.status}`);
+
+        const records = yield* HttpClient.get(`${baseUrl}/api/product/routing/records`);
+        assert.equal(records.status, 200);
+        const recordRows = (yield* records.json) as ReadonlyArray<{
+          readonly recordId: string;
+          readonly outcome?: string;
+          readonly agentCalls?: number;
+        }>;
+        const linked = recordRows.find((row) => row.recordId === suggestionBody.recordId);
+        assert.equal(linked?.outcome, "rejected");
+        assert.equal(linked?.agentCalls, 2);
+
+        // A plan's execution budget is reported and an override is durable.
+        const budgetBuild = yield* jsonPost(`${baseUrl}/api/product/frameworks/fw-link/build`, {
+          objective: "budgeted feature",
+          planId: "plan-budget-1",
+          projectId: "project-1",
+          budget: { maxAgentCalls: 1, maxCostUsd: 2.5 },
+        });
+        assert.equal(budgetBuild.status, 200, `budget build status ${budgetBuild.status}`);
+
+        const budgetBefore = yield* HttpClient.get(
+          `${baseUrl}/api/product/plans/plan-budget-1/budget`,
+        );
+        assert.equal(budgetBefore.status, 200);
+        const budgetBody = (yield* budgetBefore.json) as {
+          readonly budget?: { readonly maxAgentCalls?: number; readonly maxCostUsd?: number };
+          readonly dispatchedCalls: number;
+          readonly override?: unknown;
+        };
+        assert.equal(budgetBody.budget?.maxAgentCalls, 1);
+        assert.equal(budgetBody.budget?.maxCostUsd, 2.5);
+        assert.equal(budgetBody.dispatchedCalls, 0);
+        assert.equal(budgetBody.override, undefined);
+
+        const grant = yield* jsonPost(
+          `${baseUrl}/api/product/plans/plan-budget-1/budget-override`,
+          { reason: "accepted the extra spend", grantedBy: "operator" },
+        );
+        assert.equal(grant.status, 200, `grant status ${grant.status}`);
+        const budgetAfter = yield* HttpClient.get(
+          `${baseUrl}/api/product/plans/plan-budget-1/budget`,
+        );
+        const afterBody = (yield* budgetAfter.json) as {
+          readonly override?: { readonly reason?: string };
+        };
+        assert.equal(afterBody.override?.reason, "accepted the extra spend");
       }).pipe(Effect.provide(appLayer));
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
