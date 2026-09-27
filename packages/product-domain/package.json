@@ -1,6 +1,7 @@
 {
   "name": "@review-workspace-next/product-domain",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "exports": {
     ".": {

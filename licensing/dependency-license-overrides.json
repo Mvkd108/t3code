@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "description": "Reviewed license dispositions for Review Workspace Next. Consumed by scripts/check-licenses.mjs. A production dependency whose license is not in the allowlist and has no packageOverride with action 'allow' or 'review' fails the release gate. Add an entry only after reviewing the actual upstream license text; record where you found it in 'source'.",
+  "acceptedLicenseExpressions": {
+    "MIT": { "action": "allow" },
+    "Apache-2.0": { "action": "allow" },
+    "ISC": { "action": "allow" },
+    "BSD-2-Clause": { "action": "allow" },
+    "BSD-3-Clause": { "action": "allow" },
+    "0BSD": { "action": "allow" },
+    "BlueOak-1.0.0": { "action": "allow" },
+    "CC0-1.0": { "action": "allow" },
+    "CC-BY-4.0": { "action": "allow" },
+    "Python-2.0": { "action": "allow" },
+    "Unlicense": { "action": "allow" },
+    "OFL-1.1": { "action": "allow" },
+    "Zlib": { "action": "allow" },
+    "(MIT OR Apache-2.0)": { "action": "allow", "note": "elect MIT" },
+    "MIT OR Apache-2.0": { "action": "allow", "note": "elect MIT" },
+    "MIT AND Apache-2.0": { "action": "allow" },
+    "MIT AND OFL-1.1": { "action": "allow" },
+    "MIT AND Zlib": { "action": "allow" },
+    "(MIT AND Zlib)": { "action": "allow" },
+    "(MIT OR CC0-1.0)": { "action": "allow", "note": "elect MIT" },
+    "(MIT OR GPL-3.0-or-later)": { "action": "allow", "note": "elect MIT" },
+    "(BSD-3-Clause OR GPL-2.0)": { "action": "allow", "note": "elect BSD-3-Clause" },
+    "(AFL-2.1 OR BSD-3-Clause)": { "action": "allow", "note": "elect BSD-3-Clause" },
+    "MPL-2.0": {
+      "action": "review",
+      "note": "File-level copyleft. Bundled lightningcss binaries must retain their MPL notices; see THIRD_PARTY_NOTICES.md."
+    },
+    "LGPL-3.0": {
+      "action": "review",
+      "note": "Weak copyleft. heic-to must satisfy LGPL relink/source obligations if bundled. See THIRD_PARTY_NOTICES.md."
+    },
+    "LGPL-3.0-or-later": {
+      "action": "review",
+      "note": "Weak copyleft. sharp libvips native libraries must satisfy LGPL relink/source obligations if bundled. See THIRD_PARTY_NOTICES.md."
+    },
+    "Apache-2.0 AND LGPL-3.0-or-later": {
+      "action": "review",
+      "note": "sharp Windows native library carries both; the LGPL obligation applies."
+    }
+  },
+  "packageOverrides": {
+    "@bruits/satteri-linux-x64-gnu": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "satteri@0.9.3 package LICENSE (platform binding omits the package.json license field)"
+    },
+    "@bruits/satteri-linux-x64-musl": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "satteri@0.9.3 package LICENSE (platform binding omits the package.json license field)"
+    },
+    "@bruits/satteri-win32-x64-msvc": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "satteri@0.9.3 package LICENSE (platform binding omits the package.json license field)"
+    },
+    "@t3tools/mobile-review-diff-native": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "workspace package; inherits the repository license"
+    },
+    "@t3tools/mobile-terminal-native": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "workspace package; inherits the repository license"
+    },
+    "@yuku-parser/binding-linux-x64-gnu": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@yuku-parser/binding-linux-x64-musl": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@yuku-parser/binding-win32-x64": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@yuku-codegen/binding-linux-x64-gnu": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@yuku-codegen/binding-linux-x64-musl": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@yuku-codegen/binding-win32-x64": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@anthropic-ai/claude-agent-sdk": {
+      "license": "SEE LICENSE IN node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md",
+      "action": "unresolved",
+      "note": "Proprietary terms of use ('Anthropic PBC. All rights reserved.'), not an open-source license. Owner decision required before distributing a product that bundles it.",
+      "source": "https://github.com/anthropics/claude-agent-sdk-typescript"
+    }
+  }
+}
