@@ -13,6 +13,7 @@ import type { ModelCatalogue } from "./modelSelection.ts";
 import type { ModelSelection } from "@review-workspace-next/harness";
 import type { FrameworkDefinition, FrameworkModelSelector } from "./framework.ts";
 import type { StructuredPlan } from "./structuredPlan.ts";
+import type { ExecutionBudget } from "./budget.ts";
 
 export type FrameworkResolutionError =
   | {
@@ -126,6 +127,10 @@ export interface BuildFrameworkPlanInput {
   readonly objective: string;
   readonly planId: string;
   readonly projectId?: string | undefined;
+  /** The route proposal this plan implements, if it came from a suggestion. */
+  readonly routeRecordId?: string | undefined;
+  /** The operator's call/spend ceiling for this plan. */
+  readonly budget?: ExecutionBudget | undefined;
   readonly createdAt: string;
 }
 
@@ -144,12 +149,41 @@ export function buildFrameworkPlan(input: BuildFrameworkPlanInput): FrameworkPla
     if (!resolved.ok) return { ok: false, error: resolved.error };
     implementerSelections.push(resolved.selection);
   }
-  const reviewer = resolveFrameworkSelector(
-    framework,
-    framework.roles.reviewer.selector,
-    catalogue,
-  );
-  if (!reviewer.ok) return { ok: false, error: reviewer.error };
+  // A framework that declares stages is authoritative about which stages run. A
+  // framework with no declared stages keeps the default shape (reviewer
+  // included). This is what lets a manual-parity preset omit the reviewer and
+  // its model call entirely.
+  const declaresStages = framework.stages.length > 0;
+  const includeReviewer =
+    !declaresStages || framework.stages.some((stage) => stage.role === "reviewer");
+  let reviewerSelection: ModelSelection | undefined;
+  if (includeReviewer) {
+    const reviewer = resolveFrameworkSelector(
+      framework,
+      framework.roles.reviewer.selector,
+      catalogue,
+    );
+    if (!reviewer.ok) return { ok: false, error: reviewer.error };
+    reviewerSelection = reviewer.selection;
+  }
+
+  // An explicit prompt handoff runs the prompter role as a real step whose
+  // bounded output is composed into the implementer's message. When it is absent
+  // the prompter stays saved configuration with no model call.
+  const promptHandoff =
+    framework.policy.promptHandoff === "explicit" &&
+    declaresStages &&
+    framework.stages.some((stage) => stage.role === "prompter");
+  let promptSelection: ModelSelection | undefined;
+  if (promptHandoff) {
+    const prompter = resolveFrameworkSelector(
+      framework,
+      framework.roles.prompter.selector,
+      catalogue,
+    );
+    if (!prompter.ok) return { ok: false, error: prompter.error };
+    promptSelection = prompter.selection;
+  }
 
   const shared = framework.worktreeStrategy === "single-shared";
   const sharedWorktree = projectId !== undefined ? `${projectId}-worktree` : undefined;
@@ -166,7 +200,33 @@ export function buildFrameworkPlan(input: BuildFrameworkPlanInput): FrameworkPla
 
   const steps: Array<StructuredPlan["steps"][number]> = [];
   const writerStepIds: Array<string> = [];
-  implementerSelections.forEach((selection, index) => {
+  const promptStepId = promptSelection !== undefined ? "prompt" : undefined;
+  if (promptSelection !== undefined) {
+    steps.push({
+      id: "prompt",
+      objective: `produce a concise implementation prompt for: ${objective}`,
+      roles: ["prompt-creator"],
+      target: {
+        providerInstanceId: promptSelection.providerInstanceId,
+        providerDriver: promptSelection.providerInstanceId,
+        providerModelId: promptSelection.providerModelId,
+        ...(framework.roles.prompter.effort !== undefined
+          ? { reasoning: framework.roles.prompter.effort }
+          : {}),
+        agentProfile: "prompt-creator",
+        ...(projectId !== undefined ? { projectId } : {}),
+        // The prompter never writes: it runs in the project root under a reader
+        // lease, with no throwaway worktree.
+        worktreePolicy: { mode: "project-workspace" },
+        sessionPolicy: { mode: "fresh", restartSafe: false },
+      },
+      dependencies: [],
+      requestedPermissions: [],
+      risks: [],
+    });
+  }
+  framework.roles.implementers.forEach((role, index) => {
+    const selection = implementerSelections[index]!;
     const stepId = `impl-${index}`;
     writerStepIds.push(stepId);
     steps.push({
@@ -177,6 +237,7 @@ export function buildFrameworkPlan(input: BuildFrameworkPlanInput): FrameworkPla
         providerInstanceId: selection.providerInstanceId,
         providerDriver: selection.providerInstanceId,
         providerModelId: selection.providerModelId,
+        ...(role.effort !== undefined ? { reasoning: role.effort } : {}),
         agentProfile: "implementer",
         ...(projectId !== undefined ? { projectId } : {}),
         worktreePolicy: shared
@@ -184,7 +245,7 @@ export function buildFrameworkPlan(input: BuildFrameworkPlanInput): FrameworkPla
           : { mode: "create-isolated" },
         sessionPolicy: { mode: "fresh", restartSafe: false },
       },
-      dependencies: [],
+      dependencies: promptStepId !== undefined ? [promptStepId] : [],
       requestedPermissions: framework.policy.requiredPermissions.map((permission) => ({
         permission,
         justification: `framework ${framework.frameworkId} requires ${permission}`,
@@ -196,25 +257,30 @@ export function buildFrameworkPlan(input: BuildFrameworkPlanInput): FrameworkPla
     });
   });
 
-  steps.push({
-    id: "review",
-    objective: `review the implementation for ${objective}`,
-    roles: ["reviewer"],
-    target: {
-      providerInstanceId: reviewer.selection.providerInstanceId,
-      providerDriver: reviewer.selection.providerInstanceId,
-      providerModelId: reviewer.selection.providerModelId,
-      agentProfile: "reviewer",
-      ...(projectId !== undefined ? { projectId } : {}),
-      worktreePolicy: shared
-        ? { mode: "existing", worktreePath: sharedWorktree! }
-        : { mode: "create-isolated" },
-      sessionPolicy: { mode: "fresh", restartSafe: false },
-    },
-    dependencies: [...writerStepIds],
-    requestedPermissions: [],
-    risks: [],
-  });
+  if (reviewerSelection !== undefined) {
+    steps.push({
+      id: "review",
+      objective: `review the implementation for ${objective}`,
+      roles: ["reviewer"],
+      target: {
+        providerInstanceId: reviewerSelection.providerInstanceId,
+        providerDriver: reviewerSelection.providerInstanceId,
+        providerModelId: reviewerSelection.providerModelId,
+        ...(framework.roles.reviewer.effort !== undefined
+          ? { reasoning: framework.roles.reviewer.effort }
+          : {}),
+        agentProfile: "reviewer",
+        ...(projectId !== undefined ? { projectId } : {}),
+        worktreePolicy: shared
+          ? { mode: "existing", worktreePath: sharedWorktree! }
+          : { mode: "create-isolated" },
+        sessionPolicy: { mode: "fresh", restartSafe: false },
+      },
+      dependencies: [...writerStepIds],
+      requestedPermissions: [],
+      risks: [],
+    });
+  }
 
   const plan: StructuredPlan = {
     planId,
@@ -227,6 +293,8 @@ export function buildFrameworkPlan(input: BuildFrameworkPlanInput): FrameworkPla
       justification: `framework ${framework.frameworkId} requires ${permission}`,
     })),
     risks: [],
+    ...(input.routeRecordId !== undefined ? { routeRecordId: input.routeRecordId } : {}),
+    ...(input.budget !== undefined ? { budget: input.budget } : {}),
   };
   return { ok: true, plan };
 }

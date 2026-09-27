@@ -36,3 +36,8 @@ export function computeDiffFingerprint(input: DiffIdentityInput): string {
 export function isStale(currentFingerprint: string, recordedFingerprint: string): boolean {
   return currentFingerprint !== recordedFingerprint;
 }
+
+/** Stable SHA-256 over arbitrary text; used to pin a handoff's exact content. */
+export function hashText(text: string): string {
+  return NodeCrypto.createHash("sha256").update(text).digest("hex");
+}

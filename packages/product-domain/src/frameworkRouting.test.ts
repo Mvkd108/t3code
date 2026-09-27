@@ -139,6 +139,36 @@ it("two frameworks with different implementer and reviewer selections both build
   }
 });
 
+it("a built plan carries its route record id without changing the fingerprint", () => {
+  const withoutRoute = Domain.buildFrameworkPlan({
+    framework: framework("framework-r", 1, "gpt-5.3-codex", "claude-opus-5"),
+    catalogue: CATALOGUE,
+    objective: "add a feature",
+    planId: "plan-r",
+    projectId: "project-1",
+    createdAt: NOW,
+  });
+  const withRoute = Domain.buildFrameworkPlan({
+    framework: framework("framework-r", 1, "gpt-5.3-codex", "claude-opus-5"),
+    catalogue: CATALOGUE,
+    objective: "add a feature",
+    planId: "plan-r",
+    projectId: "project-1",
+    routeRecordId: "route-1",
+    createdAt: NOW,
+  });
+  assert.equal(withRoute.ok, true);
+  if (withoutRoute.ok && withRoute.ok) {
+    assert.equal(withRoute.plan.routeRecordId, "route-1");
+    assert.equal(withoutRoute.plan.routeRecordId, undefined);
+    // Route provenance is deliberately outside the approval fingerprint.
+    assert.equal(
+      Domain.computePlanFingerprint(withoutRoute.plan),
+      Domain.computePlanFingerprint(withRoute.plan),
+    );
+  }
+});
+
 it("a missing implementer model stops at plan preview with an explicit error", () => {
   const missing = Domain.buildFrameworkPlan({
     framework: framework("framework-c", 1, "gpt-5-nonexistent", "claude-opus-5"),

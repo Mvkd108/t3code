@@ -25,6 +25,11 @@ export interface FrameworkRole {
   readonly selector: FrameworkModelSelector;
   /** Friendly alias used in operator instructions (e.g. "Sol", "Opus"). */
   readonly alias?: string | undefined;
+  /**
+   * Reasoning/effort option id for this role, when the resolved model supports
+   * it. Pinned into the plan's execution target and passed to the provider.
+   */
+  readonly effort?: string | undefined;
 }
 
 export interface FrameworkQuestionRouting {
@@ -43,12 +48,21 @@ export interface FrameworkPolicy {
   readonly questionRouting: FrameworkQuestionRouting;
   readonly correctionRouting: "same-worktree" | "fresh-worktree";
   readonly fallback: { readonly allowUnavailableFallbackToDefault: boolean };
+  /**
+   * When "explicit", `buildFrameworkPlan` runs the prompter role as a real
+   * `prompt` step whose bounded, durable output is composed into the
+   * implementer's message. "none" (or absent) keeps the prompter as saved
+   * configuration with no model call.
+   */
+  readonly promptHandoff?: "explicit" | "none" | undefined;
 }
 
 export interface FrameworkDefinition {
   readonly frameworkId: string;
   readonly version: number;
   readonly name: string;
+  /** Preset tier this framework was created from, when it came from a preset. */
+  readonly presetId?: string | undefined;
   readonly description?: string | undefined;
   readonly roles: {
     readonly planner: FrameworkRole;

@@ -50,9 +50,15 @@ const PROFILE_IMPLEMENTER: AgentProfile = {
   label: "Implementer",
 };
 const PROFILE_REVIEWER: AgentProfile = { id: "reviewer", kind: "reviewer", label: "Reviewer" };
+const PROFILE_PROMPT_CREATOR: AgentProfile = {
+  id: "prompt-creator",
+  kind: "prompt-creator",
+  label: "Prompt creator",
+};
 
 export const DEFAULT_AGENT_PROFILES: ReadonlyArray<AgentProfile> = [
   PROFILE_PLANNER,
+  PROFILE_PROMPT_CREATOR,
   PROFILE_IMPLEMENTER,
   PROFILE_REVIEWER,
 ];

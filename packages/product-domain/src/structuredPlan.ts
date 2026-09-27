@@ -7,6 +7,7 @@
  */
 
 import type { ResolvedExecutionTarget } from "./executionTarget.ts";
+import type { ExecutionBudget } from "./budget.ts";
 
 export type ApprovalAction = "approved" | "rejected" | "revised";
 
@@ -68,4 +69,17 @@ export interface StructuredPlan {
   readonly parentRunId?: string | undefined;
   /** The step of the parent run this plan corrects. */
   readonly parentStepId?: string | undefined;
+  /**
+   * The deterministic route proposal this plan implements, when built from a
+   * routing suggestion. It links the plan (and its run outcome) back to the
+   * route ledger. Provenance only: it is deliberately outside the plan
+   * fingerprint, so routing metadata cannot change what was approved.
+   */
+  readonly routeRecordId?: string | undefined;
+  /**
+   * The operator's ceiling on additional agent calls and provider-reported
+   * spend for this plan. Enforced at dispatch; exceeding it needs an explicit
+   * approval. Part of the fingerprint because it bounds what was approved.
+   */
+  readonly budget?: ExecutionBudget | undefined;
 }

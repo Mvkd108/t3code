@@ -37,6 +37,9 @@ export function computePlanFingerprint(plan: StructuredPlan): string {
     steps: plan.steps,
     requestedPermissions: plan.requestedPermissions,
     risks: plan.risks,
+    // Included only when set, so a plan without a budget keeps its fingerprint
+    // and an operator budget bounds exactly what was approved.
+    ...(plan.budget !== undefined ? { budget: plan.budget } : {}),
   });
   return NodeCrypto.createHash("sha256").update(canonical).digest("hex");
 }

@@ -14,7 +14,13 @@
 
 export type WorktreePolicy =
   | { readonly mode: "existing"; readonly worktreePath: string }
-  | { readonly mode: "create-isolated" };
+  | { readonly mode: "create-isolated" }
+  /**
+   * Run in the project's workspace root without creating a worktree and without
+   * claiming the writer lease. Used by non-writer roles (the prompt handoff),
+   * which need a directory to run in but never write.
+   */
+  | { readonly mode: "project-workspace" };
 
 export type SessionPolicy = {
   readonly mode: "resume" | "fresh";
