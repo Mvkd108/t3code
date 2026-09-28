@@ -628,11 +628,25 @@ export function LargeChangeMapBlock({ facts }: BlockComponentProps) {
 // ---------------------------------------------------------------------------
 
 export function AgentActivityBlock({ facts }: BlockComponentProps) {
+  const state = facts.agentActivity.state;
   return (
     <Panel
       title="Agent activity"
-      aside={<Badge variant="outline">{facts.agentActivity.state}</Badge>}
+      aside={<Badge variant={state === "stalled" ? "warning" : "outline"}>{state}</Badge>}
     >
+      {state === "stalled" ? (
+        <p className="mb-2 rounded border border-warning/30 bg-warning/5 p-2 text-xs">
+          No output has been received recently. The run looks active but may be silent; the status
+          frame offers cancel, and the Run tab offers a guarded force-terminate. Nothing is resent
+          automatically.
+        </p>
+      ) : state === "unknown" ? (
+        <p className="mb-2 text-xs text-muted-foreground">
+          Activity is unknown: the transcript could not be read. Do not treat this as progress.
+        </p>
+      ) : state === "none" ? (
+        <p className="mb-2 text-xs text-muted-foreground">No agent is working here yet.</p>
+      ) : null}
       <p className="text-xs text-muted-foreground">
         Advisory. A transcript reports what an agent said it did; only Git and verified evidence say
         what changed.

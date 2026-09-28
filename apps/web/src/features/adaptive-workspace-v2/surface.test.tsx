@@ -113,6 +113,35 @@ describe("evidence freshness", () => {
   });
 });
 
+describe("blocked and silent runs", () => {
+  it("names a silent run instead of presenting it as healthy progress", () => {
+    const markup = render(fixtureFacts("silent-run"));
+    expect(markup).toContain("No output — may be silent");
+    expect(markup).toContain("The run has gone silent");
+    expect(markup).not.toContain("Monitor the running step");
+    expect(markup).toContain("still working on the change");
+  });
+
+  it("keeps stop and recovery reachable for a silent run", () => {
+    const markup = render(fixtureFacts("silent-run"));
+    expect(markup).toContain("Cancel run");
+    expect(markup).toContain("Nothing is resent automatically");
+  });
+
+  it("surfaces a failed run's provider error detail", () => {
+    const markup = render(fixtureFacts("errored-run"));
+    expect(markup).toContain("model not supported on this account");
+  });
+});
+
+describe("completed work awaiting Git review", () => {
+  it("asks for verification when a completed run has no evidence", () => {
+    const markup = render(fixtureFacts("completed-unverified"));
+    expect(markup).toContain("Verify the completed run against Git");
+    expect(markup).not.toContain("Accept the result");
+  });
+});
+
 describe("blocking findings", () => {
   it("prevent an acceptance-ready presentation", () => {
     const markup = render(fixtureFacts("blocking-finding"));

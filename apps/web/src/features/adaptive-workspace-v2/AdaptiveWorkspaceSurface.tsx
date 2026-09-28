@@ -143,6 +143,7 @@ export function AdaptiveWorkspaceSurface({
     }
   };
   const nextActionButton = selectAction(nextAction.kind);
+  const nextActionKey = NEXT_ACTION_KEY[nextAction.kind];
 
   const grouped = groupByRegion(recipe.blocks);
 
@@ -156,6 +157,7 @@ export function AdaptiveWorkspaceSurface({
         facts={facts}
         nextLabel={nextAction.label}
         nextActionButton={nextActionButton}
+        nextActionKey={nextActionKey}
         isHeld={isHeld}
         canAccept={canAccept}
         callbacks={callbacks}
@@ -223,21 +225,32 @@ interface StatusFrameProps {
   readonly facts: AdaptiveWorkspaceFacts;
   readonly nextLabel: string;
   readonly nextActionButton: (() => void) | null;
+  readonly nextActionKey: string | undefined;
   readonly isHeld: (key: string) => boolean;
   readonly canAccept: boolean;
   readonly callbacks: AdaptiveCallbacks;
   readonly runAction: (key: string, action: () => void | Promise<void>) => void;
 }
 
+/** The guard key the fixed-frame next-action button submits under, if any. */
+const NEXT_ACTION_KEY: Partial<Record<NextActionKind, string>> = {
+  "approve-plan": ACTION_KEYS.approvePlan,
+  "re-verify": ACTION_KEYS.verify,
+  "accept-change": ACTION_KEYS.accept,
+  "address-blocking-finding": ACTION_KEYS.requestCorrection,
+};
+
 function StatusFrame({
   facts,
   nextLabel,
   nextActionButton,
+  nextActionKey,
   isHeld,
   canAccept,
   callbacks,
   runAction,
 }: StatusFrameProps) {
+  const silent = facts.agentActivity.state === "stalled";
   const awaitingApproval =
     facts.plan.approvalState === "awaiting-approval" && facts.actions.approvePlan;
   const recoveryPending = needsRecovery(facts) && facts.actions.requestRecovery;
@@ -254,6 +267,7 @@ function StatusFrame({
           <Badge variant={pipelineTone(facts.pipeline.state)}>
             Pipeline {facts.pipeline.state}
           </Badge>
+          {silent ? <Badge variant="warning">No output — may be silent</Badge> : null}
           <span className="text-xs text-muted-foreground">Next: {nextLabel}</span>
         </div>
 
@@ -293,12 +307,26 @@ function StatusFrame({
           </div>
         </div>
 
+        {facts.run.errorDetail ? (
+          <p className="mt-2 rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
+            {facts.run.errorDetail}
+          </p>
+        ) : null}
+
+        {silent ? (
+          <p className="mt-2 text-xs text-muted-foreground">
+            No output has been received recently, so the run may be silent. Inspect it from the Run
+            tab; cancel or force-terminate is available. Nothing is resent automatically, and the
+            worktree writer lease may still be held.
+          </p>
+        ) : null}
+
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {nextActionButton ? (
             <Button
               size="sm"
               variant="default"
-              disabled={isHeld("verify") || isHeld("accept")}
+              disabled={nextActionKey !== undefined && isHeld(nextActionKey)}
               onClick={nextActionButton}
             >
               {nextLabel}
@@ -400,7 +428,9 @@ function LiveStatusRegion({
   const statusSentence =
     `${facts.identity.projectLabel} on ${facts.identity.branch}. ` +
     `Run state ${facts.run.state}. ` +
+    `Agent activity ${facts.agentActivity.state}. ` +
     `Evidence ${facts.evidence.captured ? (evidenceIsCurrent(facts) ? "current" : "stale") : "missing"}. ` +
+    (facts.run.errorDetail ? `Error: ${facts.run.errorDetail}. ` : "") +
     `Required next action: ${nextLabel}.`;
   return (
     <div role="status" aria-live="polite" className="sr-only">

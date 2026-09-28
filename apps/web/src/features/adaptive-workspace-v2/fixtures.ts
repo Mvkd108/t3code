@@ -153,6 +153,38 @@ export function runningFacts(): AdaptiveWorkspaceFacts {
   });
 }
 
+/**
+ * A run whose provider went silent: `run.state` stays `running` (the product
+ * cannot prove the provider stopped) but agent activity is `stalled`, so the
+ * surface must not present it as healthy progress.
+ */
+export function silentRunFacts(): AdaptiveWorkspaceFacts {
+  return buildFacts({
+    plan: { approvalState: "approved", riskLevel: "low", materialRisks: [] },
+    pipeline: { state: "running", steps: [step("impl-0", "Implement", "running")] },
+    run: { state: "running", message: "implementing", errorDetail: "" },
+    agentActivity: {
+      state: "stalled",
+      claims: [{ agent: "codex", claim: "still working on the change" }],
+    },
+    actions: { cancel: true },
+  });
+}
+
+/** A terminally failed run whose provider error must be visible, not swallowed. */
+export function erroredRunFacts(): AdaptiveWorkspaceFacts {
+  return buildFacts({
+    plan: { approvalState: "approved", riskLevel: "low", materialRisks: [] },
+    pipeline: { state: "failed", steps: [step("impl-0", "Implement", "failed")] },
+    run: {
+      state: "failed",
+      message: "",
+      errorDetail: "provider turn failed: model not supported on this account",
+    },
+    agentActivity: { state: "unknown", claims: [] },
+  });
+}
+
 export function waitingOnQuestionFacts(): AdaptiveWorkspaceFacts {
   return buildFacts({
     plan: { approvalState: "approved", riskLevel: "low", materialRisks: [] },
@@ -470,6 +502,8 @@ export const FIXTURE_FACTS: Readonly<Record<string, () => AdaptiveWorkspaceFacts
   "empty-workspace": emptyFacts,
   "awaiting-approval": awaitingApprovalFacts,
   running: runningFacts,
+  "silent-run": silentRunFacts,
+  "errored-run": erroredRunFacts,
   "waiting-on-question": waitingOnQuestionFacts,
   "waiting-on-permission": waitingOnPermissionFacts,
   "pre-delivery-failure": preDeliveryFailureFacts,

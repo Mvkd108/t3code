@@ -281,6 +281,7 @@ export type NextActionKind =
   | "review-change"
   | "accept-change"
   | "monitor"
+  | "investigate-stall"
   | "decide-next"
   | "correction-review";
 
@@ -355,6 +356,14 @@ const NEXT_ACTION_RULES: readonly NextActionRule[] = [
       (facts.evidence.stale || !facts.evidence.current),
   },
   {
+    // A silent run must not read like a working one. The run state stays
+    // `running` (the product cannot prove the provider stopped), but the
+    // required action names the silence and points at stop/recovery.
+    kind: "investigate-stall",
+    label: "The run has gone silent — inspect or cancel it",
+    test: (facts) => facts.run.state === "running" && facts.agentActivity.state === "stalled",
+  },
+  {
     kind: "monitor",
     label: "Monitor the running step",
     test: (facts) => facts.run.state === "running",
@@ -394,6 +403,13 @@ const NEXT_ACTION_RULES: readonly NextActionRule[] = [
     kind: "decide-next",
     label: "Decide next steps after the rejection",
     test: (facts) => facts.acceptance.state === "rejected",
+  },
+  {
+    // A completed run with no evidence yet has not been reviewed by Git; the
+    // required action is to verify it, not to claim a review that never ran.
+    kind: "re-verify",
+    label: "Verify the completed run against Git",
+    test: (facts) => facts.run.state === "complete" && !facts.evidence.captured,
   },
   {
     kind: "correction-review",
