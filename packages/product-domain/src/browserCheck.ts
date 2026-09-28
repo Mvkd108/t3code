@@ -344,6 +344,36 @@ export async function runBrowserCheck(
   });
 }
 
+/** Hard bound on a persisted screenshot artifact, independent of the provider. */
+export const BROWSER_SCREENSHOT_MAX_BYTES = 2_000_000;
+
+/** Decoded byte length of base64 data, without allocating the bytes. */
+export function base64DecodedByteLength(data: string): number {
+  const trimmed = data.replace(/\s+/g, "");
+  if (trimmed.length === 0) return 0;
+  const padding = trimmed.endsWith("==") ? 2 : trimmed.endsWith("=") ? 1 : 0;
+  return Math.floor((trimmed.length * 3) / 4) - padding;
+}
+
+/** A screenshot is persisted only when it fits the bounded budget. */
+export function screenshotWithinLimit(
+  base64: string,
+  maxBytes: number = BROWSER_SCREENSHOT_MAX_BYTES,
+): boolean {
+  return base64DecodedByteLength(base64) <= maxBytes;
+}
+
+/** A secret-free, filesystem-safe artifact filename for a captured screenshot. */
+export function screenshotArtifactFileName(recipeId: string, unique: string): string {
+  const safe = (value: string) =>
+    value
+      .replace(/[^A-Za-z0-9._-]/g, "_")
+      .replace(/\.{2,}/g, "_")
+      .replace(/^_+/, "")
+      .slice(0, 80);
+  return `browser-check-${safe(recipeId) || "recipe"}-${safe(unique) || "shot"}.png`;
+}
+
 /** A recipe paired with the stable fingerprint of its behavior. */
 export interface BrowserCheckEntry {
   readonly recipe: BrowserCheckRecipe;

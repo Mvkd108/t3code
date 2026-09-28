@@ -128,6 +128,26 @@ it("an evidence record carries no secret and marks a replay", () => {
   assert.equal(evidence.replayRecipeFingerprint, Domain.browserRecipeFingerprint(recipe()));
 });
 
+it("a screenshot artifact is bounded by decoded byte length", () => {
+  // "AAAA" decodes to 3 bytes; padding is not counted.
+  assert.equal(Domain.base64DecodedByteLength("AAAA"), 3);
+  assert.equal(Domain.base64DecodedByteLength("AAA="), 2);
+  assert.equal(Domain.base64DecodedByteLength("AA=="), 1);
+  assert.equal(Domain.base64DecodedByteLength(""), 0);
+  assert.equal(Domain.screenshotWithinLimit("AAAA", 3), true);
+  assert.equal(Domain.screenshotWithinLimit("AAAA", 2), false);
+});
+
+it("a screenshot artifact filename is filesystem-safe and secret-free", () => {
+  const name = Domain.screenshotArtifactFileName("recipe/../1", "tok:abc\\def");
+  assert.equal(name.startsWith("browser-check-"), true);
+  assert.equal(name.endsWith(".png"), true);
+  for (const forbidden of ["/", "\\", ":", ".."]) {
+    assert.equal(name.includes(forbidden), false);
+  }
+  assert.equal(name.includes("tok_abc"), true);
+});
+
 interface FakeSessionOptions {
   readonly text?: string | null;
   readonly visible?: boolean;
