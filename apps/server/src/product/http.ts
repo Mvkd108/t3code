@@ -362,6 +362,9 @@ export const productHttpApiLayer = HttpApiBuilder.group(
               objective: args.payload.objective,
               coordinatorModel: args.payload.coordinatorModel,
               now,
+              ...(args.payload.budget !== undefined
+                ? { budget: args.payload.budget as Domain.ExecutionBudget }
+                : {}),
             })
             .pipe(Effect.catch((error) => failCoordinator(error)));
           return {
@@ -383,6 +386,9 @@ export const productHttpApiLayer = HttpApiBuilder.group(
               conversationId: args.payload.conversationId,
               content: args.payload.content,
               now,
+              ...(args.payload.budget !== undefined
+                ? { budget: args.payload.budget as Domain.ExecutionBudget }
+                : {}),
             })
             .pipe(Effect.catch((error) => failCoordinator(error)));
           return {

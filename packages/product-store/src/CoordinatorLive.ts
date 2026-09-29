@@ -25,6 +25,7 @@ import {
 import type {
   CoordinatorConversation,
   CoordinatorMessage,
+  ExecutionBudget,
   StructuredPlan,
 } from "@review-workspace-next/product-domain";
 import { Harness } from "@review-workspace-next/harness";
@@ -173,6 +174,7 @@ const makeCoordinator = Effect.gen(function* () {
     events: ReadonlyArray<NormalizedEvent>,
     userContent: string,
     now: string,
+    budget?: ExecutionBudget,
   ) {
     const history = yield* store.listCoordinatorMessages(conversation.conversationId);
     const assistantText = events
@@ -252,6 +254,7 @@ const makeCoordinator = Effect.gen(function* () {
         planId,
         now,
         conversation.projectId,
+        budget,
       );
       if (Result.isFailure(converted)) {
         state = "needs-input";
@@ -293,6 +296,7 @@ const makeCoordinator = Effect.gen(function* () {
     conversation: CoordinatorConversation,
     userContent: string,
     now: string,
+    budget?: ExecutionBudget,
   ) {
     const context = yield* contextSupplier
       .supply({
@@ -327,7 +331,7 @@ const makeCoordinator = Effect.gen(function* () {
 
     const operationId = `coord-${conversation.conversationId}-turn-${history.length + 1}`;
     const events = yield* collectTurnEvents(session.sessionId, operationId, prompt);
-    return yield* processEvents(conversation, session.sessionId, events, userContent, now);
+    return yield* processEvents(conversation, session.sessionId, events, userContent, now, budget);
   });
 
   const startConversation: CoordinatorShape["startConversation"] = (
@@ -355,7 +359,7 @@ const makeCoordinator = Effect.gen(function* () {
         updatedAt: input.now,
       };
       yield* store.saveConversation(conversation);
-      return yield* turn(conversation, input.objective, input.now);
+      return yield* turn(conversation, input.objective, input.now, input.budget);
     });
 
   const sendMessage: CoordinatorShape["sendMessage"] = (input: SendMessageInput) =>
@@ -367,7 +371,7 @@ const makeCoordinator = Effect.gen(function* () {
           conversationId: input.conversationId,
         } satisfies CoordinatorError);
       }
-      return yield* turn(existing.value, input.content, input.now);
+      return yield* turn(existing.value, input.content, input.now, input.budget);
     });
 
   const answerQuestion: CoordinatorShape["answerQuestion"] = (input) =>

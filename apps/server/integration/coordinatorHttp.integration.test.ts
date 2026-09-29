@@ -207,6 +207,7 @@ it.live("the coordinator produces a draft plan over HTTP, and self-approval is r
               providerInstanceId: "fictional-orbit",
               providerModelId: "orbit-nova-9",
             },
+            budget: { maxAgentCalls: 1 },
           });
           assert.equal(startResponse.status, 200);
           const started = (yield* startResponse.json) as {
@@ -214,6 +215,7 @@ it.live("the coordinator produces a draft plan over HTTP, and self-approval is r
             readonly draftPlan?: {
               readonly planId: string;
               readonly approval: { readonly state: string };
+              readonly budget?: { readonly maxAgentCalls?: number; readonly maxCostUsd?: number };
             };
             readonly conversation: { readonly state: string; readonly activePlanId?: string };
           };
@@ -221,6 +223,8 @@ it.live("the coordinator produces a draft plan over HTTP, and self-approval is r
           assert.equal(started.conversation.state, "awaiting-approval");
           assert.equal(typeof started.draftPlan, "object");
           assert.equal(started.draftPlan!.approval.state, "draft");
+          // The command budget reaches the coordinator-created plan over the wire.
+          assert.deepEqual(started.draftPlan!.budget, { maxAgentCalls: 1 });
           // The alias resolved to the exact provider model id.
           assert.equal(started.draftPlan!.planId.length > 0, true);
 

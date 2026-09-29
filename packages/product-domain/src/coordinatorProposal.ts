@@ -12,6 +12,7 @@
 import * as Result from "effect/Result";
 
 import type { ProviderCatalogue } from "@review-workspace-next/harness";
+import type { ExecutionBudget } from "./budget.ts";
 import type { StructuredPlan, PlanStep, RiskNote } from "./structuredPlan.ts";
 import { resolveModelSelection, type ResolutionError } from "./resolution.ts";
 import { DEFAULT_AGENT_PROFILES } from "./controller.ts";
@@ -410,6 +411,8 @@ export function proposalToStructuredPlan(
   planId: string,
   now: string,
   projectId: string,
+  /** The operator's call/spend ceiling for the plan this proposal becomes. */
+  budget?: ExecutionBudget,
 ): Result.Result<StructuredPlan, ProposalConversionError> {
   if (proposal.steps.length === 0) {
     return Result.fail({ kind: "no-steps" });
@@ -476,6 +479,7 @@ export function proposalToStructuredPlan(
       justification: planPermissions.get(permission) ?? proposal.objective,
     })),
     risks: proposal.risks.map((risk): RiskNote => ({ ...risk })),
+    ...(budget !== undefined ? { budget } : {}),
   };
   return Result.succeed(plan);
 }

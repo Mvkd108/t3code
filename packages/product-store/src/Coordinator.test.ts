@@ -253,6 +253,35 @@ it.effect("a valid proposal becomes an awaiting-approval draft plan", () =>
   ),
 );
 
+it.effect("a command budget reaches the coordinator's draft plan", () =>
+  runWith((state) =>
+    Effect.gen(function* () {
+      const coordinator = yield* Coordinator;
+      const store = yield* ProductStore;
+      queueReply(
+        state,
+        "fake-session-1",
+        JSON.stringify({ type: "proposal", proposal: baseProposal() }),
+      );
+      const result = yield* coordinator.startConversation({
+        conversationId: "conv-budget",
+        projectId: PROJECT_ID,
+        objective: "add a small feature",
+        coordinatorModel: COORDINATOR_MODEL,
+        now: NOW,
+        budget: { maxAgentCalls: 1, maxCostUsd: 3 },
+      });
+      assert.equal(result.draftPlan !== undefined, true);
+      assert.deepEqual(result.draftPlan!.budget, { maxAgentCalls: 1, maxCostUsd: 3 });
+      const stored = yield* store.loadPlan(result.draftPlan!.planId);
+      assert.equal(Option.isSome(stored), true);
+      if (Option.isSome(stored)) {
+        assert.deepEqual(stored.value.budget, { maxAgentCalls: 1, maxCostUsd: 3 });
+      }
+    }),
+  ),
+);
+
 it.effect("a blocked coordinator permission is answered back into the same session", () =>
   runWith((state) =>
     Effect.gen(function* () {

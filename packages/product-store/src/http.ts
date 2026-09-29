@@ -858,11 +858,13 @@ export const StartConversationRequestWire = Schema.Struct({
   projectId: Schema.String,
   objective: Schema.String,
   coordinatorModel: CoordinatorModelSelectionWire,
+  budget: Schema.optional(ExecutionBudgetWire),
 });
 
 export const SendMessageRequestWire = Schema.Struct({
   conversationId: Schema.String,
   content: Schema.String,
+  budget: Schema.optional(ExecutionBudgetWire),
 });
 
 export const AnswerConversationQuestionRequestWire = Schema.Struct({

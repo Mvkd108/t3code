@@ -130,6 +130,35 @@ it("converts the proposal into a validated draft plan with exact models", () => 
   assert.equal(structural.filter((error) => error.kind !== "unapproved").length, 0);
 });
 
+it("carries the command budget onto the plan and its fingerprint", () => {
+  const proposal = parseOk(validProposalJson());
+  const unbudgeted = Domain.proposalToStructuredPlan(
+    proposal,
+    CATALOGUE,
+    "plan-c-1",
+    NOW,
+    "project-1",
+  );
+  if (Result.isFailure(unbudgeted)) throw new Error("expected a plan");
+  assert.equal(unbudgeted.success.budget, undefined);
+
+  const budgeted = Domain.proposalToStructuredPlan(
+    proposal,
+    CATALOGUE,
+    "plan-c-1",
+    NOW,
+    "project-1",
+    { maxAgentCalls: 1, maxCostUsd: 2.5 },
+  );
+  if (Result.isFailure(budgeted)) throw new Error("expected a plan");
+  assert.deepEqual(budgeted.success.budget, { maxAgentCalls: 1, maxCostUsd: 2.5 });
+  // The budget bounds what was approved, so it is part of the fingerprint.
+  assert.notEqual(
+    Domain.computePlanFingerprint(budgeted.success),
+    Domain.computePlanFingerprint(unbudgeted.success),
+  );
+});
+
 it("rejects malformed model output with a useful error", () => {
   const broken = Result.isFailure(Domain.parseCoordinatorOutput("{not json"));
   assert.equal(broken, true);

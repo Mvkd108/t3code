@@ -19,6 +19,7 @@ import type {
   CoordinatorMessage,
   CoordinatorProposal,
   CoordinatorProposalQuestion,
+  ExecutionBudget,
   StructuredPlan,
 } from "@review-workspace-next/product-domain";
 import type { ModelSelection } from "@review-workspace-next/harness";
@@ -63,12 +64,16 @@ export interface StartConversationInput {
   readonly objective: string;
   readonly coordinatorModel: ModelSelection;
   readonly now: string;
+  /** The operator's call/spend ceiling for any plan this command proposes. */
+  readonly budget?: ExecutionBudget | undefined;
 }
 
 export interface SendMessageInput {
   readonly conversationId: string;
   readonly content: string;
   readonly now: string;
+  /** Applied to a plan this turn proposes; omitted keeps the plan unbudgeted. */
+  readonly budget?: ExecutionBudget | undefined;
 }
 
 export interface AnswerConversationQuestionInput {
