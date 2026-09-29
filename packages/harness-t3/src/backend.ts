@@ -42,6 +42,21 @@ export interface T3RuntimeShape {
     command: OrchestrationCommand,
   ) => Effect.Effect<{ readonly sequence: number }, T3BackendError>;
   readonly streamProviderRuntimeEvents: Stream.Stream<ProviderRuntimeEvent, T3BackendError>;
+  /**
+   * Turn-start failures the orchestration layer records as activity/session
+   * state but never emits as a `ProviderRuntimeEvent` — a `turn/start` RPC
+   * error, e.g. a model the account rejects. The harness turns each into a
+   * normalized `failed` event so a dispatched run cannot go silent.
+   */
+  readonly streamTurnStartFailures: Stream.Stream<
+    {
+      readonly eventId: string;
+      readonly threadId: string;
+      readonly detail: string;
+      readonly at: string;
+    },
+    T3BackendError
+  >;
   readonly createWorktree: (
     input: VcsCreateWorktreeInput,
   ) => Effect.Effect<VcsCreateWorktreeResult, T3BackendError>;

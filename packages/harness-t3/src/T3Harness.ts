@@ -29,6 +29,7 @@ import {
   type HarnessShape,
   type InspectDeliveryInput,
   type Model,
+  type NormalizedEvent,
   type ProviderCatalogue,
   type SendMessageInput,
 } from "@review-workspace-next/harness";
@@ -234,16 +235,30 @@ const makeT3Harness = Effect.gen(function* () {
     });
 
   const streamEvents: HarnessShape["streamEvents"] = (sessionId) =>
-    backend.streamProviderRuntimeEvents.pipe(
-      Stream.filter((event) => sessionId === undefined || String(event.threadId) === sessionId),
-      Stream.filterMap((event) =>
-        Option.match(optionFromNullable(normalizeProviderRuntimeEvent(event)), {
-          onNone: () => Result.failVoid,
-          onSome: (value) => Result.succeed(value),
-        }),
+    Stream.merge(
+      backend.streamProviderRuntimeEvents.pipe(
+        Stream.filter((event) => sessionId === undefined || String(event.threadId) === sessionId),
+        Stream.filterMap((event) =>
+          Option.match(optionFromNullable(normalizeProviderRuntimeEvent(event)), {
+            onNone: () => Result.failVoid,
+            onSome: (value) => Result.succeed(value),
+          }),
+        ),
       ),
-      Stream.mapError(toProviderError("event-stream")),
-    );
+      // A failed `turn/start` is recorded by orchestration but never emitted as
+      // a provider event; without this, the run would stay silent after
+      // `message-accepted`. Surface it as a normalized `failed` event.
+      backend.streamTurnStartFailures.pipe(
+        Stream.filter((failure) => sessionId === undefined || failure.threadId === sessionId),
+        Stream.map((failure): NormalizedEvent => ({
+          kind: "failed",
+          id: failure.eventId,
+          at: failure.at,
+          sessionId: failure.threadId,
+          error: failure.detail,
+        })),
+      ),
+    ).pipe(Stream.mapError(toProviderError("event-stream")));
 
   const answerQuestion: HarnessShape["answerQuestion"] = (input) =>
     Effect.gen(function* () {

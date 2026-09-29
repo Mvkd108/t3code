@@ -169,6 +169,7 @@ function t3RuntimeLayer(harness: OrchestrationIntegrationHarness, snapshot: Serv
     streamProviderRuntimeEvents: harness.providerService.streamEvents.pipe(
       Stream.mapError((cause) => backendError("stream-events", cause)),
     ),
+    streamTurnStartFailures: Stream.empty,
     createWorktree: (input) =>
       mockGitWorkflow
         .createWorktree(input)

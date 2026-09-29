@@ -10,7 +10,10 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
+
+import type { OrchestrationEvent } from "@t3tools/contracts";
 
 import {
   T3Runtime,
@@ -34,6 +37,41 @@ function backendError(operation: string, cause: unknown): T3BackendError {
 
 function optionFromNullable<A>(value: A | null | undefined): Option.Option<A> {
   return value === null || value === undefined ? Option.none() : Option.some(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/**
+ * The orchestration layer records a failed `turn/start` as a
+ * `thread.activity-appended` activity with kind `provider.turn.start.failed`;
+ * it never emits a provider runtime event. Map each to the seam's turn-start
+ * failure so the harness can surface a normalized `failed` event.
+ */
+function turnStartFailureFromEvent(event: OrchestrationEvent): Result.Result<
+  {
+    readonly eventId: string;
+    readonly threadId: string;
+    readonly detail: string;
+    readonly at: string;
+  },
+  void
+> {
+  if (event.type !== "thread.activity-appended") return Result.failVoid;
+  const activity = event.payload.activity;
+  if (activity.kind !== "provider.turn.start.failed") return Result.failVoid;
+  const payload = isRecord(activity.payload) ? activity.payload : {};
+  const detail =
+    typeof payload.detail === "string" && payload.detail.length > 0
+      ? payload.detail
+      : activity.summary;
+  return Result.succeed({
+    eventId: `turn-start-failed:${String(activity.id)}`,
+    threadId: String(event.payload.threadId),
+    detail,
+    at: activity.createdAt,
+  });
 }
 
 const makeT3Runtime = Effect.gen(function* () {
@@ -72,6 +110,10 @@ const makeT3Runtime = Effect.gen(function* () {
         .pipe(Effect.mapError((cause) => backendError(`dispatch:${command.type}`, cause))),
     streamProviderRuntimeEvents: providerService.streamEvents.pipe(
       Stream.mapError((cause) => backendError("stream-events", cause)),
+    ),
+    streamTurnStartFailures: orchestrationEngine.streamDomainEvents.pipe(
+      Stream.filterMap(turnStartFailureFromEvent),
+      Stream.mapError((cause) => backendError("stream-turn-start-failures", cause)),
     ),
     createWorktree: (input) =>
       gitWorkflow

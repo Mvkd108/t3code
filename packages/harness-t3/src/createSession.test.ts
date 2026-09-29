@@ -25,6 +25,7 @@ function captureDispatch(dispatched: Array<Record<string, unknown>>): T3RuntimeS
       return Effect.succeed({ sequence: 1 });
     },
     streamProviderRuntimeEvents: Stream.empty,
+    streamTurnStartFailures: Stream.empty,
     createWorktree: () => Effect.die("createWorktree is not used by this test"),
   } as unknown as T3RuntimeShape;
 }
