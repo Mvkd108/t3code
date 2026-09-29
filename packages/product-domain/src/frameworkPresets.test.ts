@@ -96,7 +96,19 @@ it("manual parity two-call builds a prompt step the implementer depends on", () 
     },
   });
   assert.equal(preset.expectedModelCalls, 2);
+  // Manual parity is exactly one prompter call and one implementer call: no
+  // reviewer stage and no retries.
+  assert.equal(preset.definition.policy.retryLimit, 0);
+  assert.equal(
+    preset.definition.stages.some((stage) => stage.role === "reviewer"),
+    false,
+  );
   const plan = build(preset.definition);
+  assert.equal(plan.steps.length, 2);
+  assert.equal(
+    plan.steps.some((step) => step.roles.includes("reviewer")),
+    false,
+  );
   const prompt = plan.steps.find((step) => step.id === "prompt");
   assert.ok(prompt);
   assert.deepEqual(prompt.roles, ["prompt-creator"]);
