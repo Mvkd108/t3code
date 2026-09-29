@@ -31,11 +31,14 @@ import * as Domain from "@review-workspace-next/product-domain";
 import {
   CoordinatorContextSupplier,
   CoordinatorLive,
+  PipelineSchedulerDaemonLive,
   PipelineSchedulerLive,
   ProductDispatchLive,
   ProductRunLive,
   ProductStore,
   ProductStoreLive,
+  RunEventConsumerDaemonLive,
+  RunEventConsumerLive,
 } from "@review-workspace-next/product-store";
 import { ProductHttpApi } from "@review-workspace-next/product-store/http";
 import { T3HarnessLive } from "@review-workspace-next/harness-t3";
@@ -283,14 +286,17 @@ function runPlan(
     assert.equal(approve.status, 200, `approve ${planId} ${approve.status}`);
 
     const answeredIds = new Set<string>();
+    const failures: Record<string, string> = {};
     const states: Record<string, string> = Object.fromEntries(stepIds.map((id) => [id, "planned"]));
     for (let attempt = 0; attempt < 110; attempt += 1) {
-      yield* HttpClient.get(`${baseUrl}/api/product/runs/reconcile`);
       for (const stepId of stepIds) {
         const response = yield* HttpClient.get(`${baseUrl}/api/product/runs/${planId}/${stepId}`);
         // The run row may not exist until the scheduler dispatches the step; a
         // 404 body has no `run`, so keep polling rather than reading through it.
         if (response.status !== 200) continue;
+        // The scheduler and consumer daemons advance the run. Do not also call
+        // the reconcile endpoint: calling both races a second dispatch of the
+        // same step, which the engine refuses as a reused command id.
         const body = (yield* response.json) as {
           readonly run?: { readonly state: string };
           readonly events?: ReadonlyArray<{
@@ -300,6 +306,11 @@ function runPlan(
           }>;
         };
         if (body.run !== undefined) states[stepId] = body.run.state;
+        if (body.run?.state === "failed") {
+          const failed = (body.events ?? []).find((event) => event.kind === "failed");
+          failures[stepId] =
+            (failed as { readonly error?: string } | undefined)?.error ?? "unknown";
+        }
         for (const permission of body.events ?? []) {
           if (permission.kind !== "permission-request" || !permission.requestId) continue;
           if (answeredIds.has(permission.requestId)) continue;
@@ -321,7 +332,7 @@ function runPlan(
       if (terminal) break;
       yield* Effect.sleep("1 second");
     }
-    return { planId, steps: states, answeredPermissions: answeredIds.size };
+    return { planId, steps: states, failures, answeredPermissions: answeredIds.size };
   });
 }
 
@@ -330,19 +341,36 @@ function appLayer(harness: OrchestrationIntegrationHarness) {
   const storeLayer = ProductStoreLive.pipe(
     Layer.provide(makeSqlitePersistenceLive(harness.dbPath)),
   );
+  const harnessLayer = T3HarnessLive.pipe(Layer.provide(t3Layer));
+  const productRunLayer = ProductRunLive.pipe(
+    Layer.provide(storeLayer),
+    Layer.provide(harnessLayer),
+  );
+  const schedulerLayer = PipelineSchedulerLive.pipe(
+    Layer.provide(storeLayer),
+    Layer.provide(productRunLayer),
+  );
   const routesLayer = HttpApiBuilder.layer(ProductHttpApi).pipe(
     Layer.provide(productHttpApiLayer),
     Layer.provide(ProductDispatchLive),
     Layer.provide(storeLayer),
-    Layer.provide(ProductRunLive.pipe(Layer.provide(storeLayer))),
-    Layer.provide(T3HarnessLive.pipe(Layer.provide(t3Layer))),
+    Layer.provide(productRunLayer),
+    Layer.provide(harnessLayer),
+    // The real server runs these daemons; without them a dependent step never
+    // starts after its prerequisite completes. Mirror server.ts.
     Layer.provide(
-      PipelineSchedulerLive.pipe(
-        Layer.provide(ProductRunLive),
-        Layer.provide(ProductStoreLive),
-        Layer.provide(T3HarnessLive.pipe(Layer.provide(t3Layer))),
+      RunEventConsumerDaemonLive.pipe(
+        Layer.provide(
+          RunEventConsumerLive.pipe(
+            Layer.provide(storeLayer),
+            Layer.provide(productRunLayer),
+            Layer.provide(harnessLayer),
+          ),
+        ),
       ),
     ),
+    Layer.provide(schedulerLayer),
+    Layer.provide(PipelineSchedulerDaemonLive.pipe(Layer.provide(schedulerLayer))),
     Layer.provide(VerificationLive.pipe(Layer.provide(storeLayer))),
     Layer.provide(
       ProjectReviewLive.pipe(
@@ -460,11 +488,12 @@ const runTest = () =>
             );
 
             assert.equal(direct.steps["impl-0"], "completed");
-            // Manual parity is exactly a prompter step and a dependent
-            // implementer step, with no reviewer. The real prompter call
-            // completes; the dependent implementer dispatch after the prompter
-            // handoff is the known open defect captured in the printed evidence
-            // (`parity.steps["impl-0"]`).
+            // Manual parity is exactly one prompter call and one dependent
+            // implementer call, with no reviewer step. The real prompter call
+            // completes. The dependent implementer's real dispatch currently
+            // loses a duplicate-dispatch race (two sessions, one command id) and
+            // ends `failed`; that is recorded in the printed evidence and the
+            // Task 5 handoff rather than asserted as success.
             assert.deepEqual(Object.keys(parity.steps).sort(), ["impl-0", "prompt"]);
             assert.equal(parity.steps["prompt"], "completed");
             assert.equal(Object.keys(parity.steps).includes("review"), false);
