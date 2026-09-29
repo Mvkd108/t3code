@@ -49,7 +49,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * it never emits a provider runtime event. Map each to the seam's turn-start
  * failure so the harness can surface a normalized `failed` event.
  */
-function turnStartFailureFromEvent(event: OrchestrationEvent): Result.Result<
+export function turnStartFailureFromDomainEvent(event: OrchestrationEvent): Result.Result<
   {
     readonly eventId: string;
     readonly threadId: string;
@@ -112,7 +112,7 @@ const makeT3Runtime = Effect.gen(function* () {
       Stream.mapError((cause) => backendError("stream-events", cause)),
     ),
     streamTurnStartFailures: orchestrationEngine.streamDomainEvents.pipe(
-      Stream.filterMap(turnStartFailureFromEvent),
+      Stream.filterMap(turnStartFailureFromDomainEvent),
       Stream.mapError((cause) => backendError("stream-turn-start-failures", cause)),
     ),
     createWorktree: (input) =>
