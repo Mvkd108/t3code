@@ -17,6 +17,7 @@ import {
 } from "@t3tools/shared/model";
 
 import type { DraftId } from "../../composerDraftStore";
+import type { ProviderInstanceEntry } from "../../providerInstances";
 import { getProviderModelCapabilities, keepsUnavailableModelOptions } from "../../providerModels";
 import {
   getReasoningTraitStep,
@@ -34,6 +35,36 @@ type ComposerProviderStateInput = {
 };
 
 type ComposerPromptInjectionState = "none" | "ultrathink";
+
+export function getAlternateComposerAccount(input: {
+  entries: ReadonlyArray<ProviderInstanceEntry>;
+  selectedInstanceId: ProviderInstanceId;
+  model: string;
+  modelOptionsByInstance: ReadonlyMap<
+    ProviderInstanceId,
+    ReadonlyArray<{ slug: string; isUnavailable?: boolean }>
+  >;
+  getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
+}): ProviderInstanceEntry | null {
+  const selected = input.entries.find((entry) => entry.instanceId === input.selectedInstanceId);
+  if (!selected || (selected.driverKind !== "codex" && selected.driverKind !== "claudeAgent")) {
+    return null;
+  }
+  const candidates = input.entries.filter(
+    (entry) =>
+      entry.instanceId !== selected.instanceId &&
+      entry.driverKind === selected.driverKind &&
+      entry.enabled &&
+      entry.isAvailable &&
+      entry.status === "ready" &&
+      entry.snapshot.auth.status === "authenticated" &&
+      input.modelOptionsByInstance
+        .get(entry.instanceId)
+        ?.some((model) => model.slug === input.model && !model.isUnavailable) &&
+      input.getModelDisabledReason(entry.instanceId, input.model) === null,
+  );
+  return candidates.length === 1 ? candidates[0]! : null;
+}
 
 type ComposerProviderState = {
   provider: ProviderDriverKind;

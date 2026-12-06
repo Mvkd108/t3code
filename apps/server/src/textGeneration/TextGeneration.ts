@@ -46,6 +46,7 @@ type TextGenerationOp =
   | "generatePrContent"
   | "generateBranchName"
   | "generateThreadTitle"
+  | "generateLayoutSuggestion"
   | "generateReviewGuide"
   | "generateTranscriptionPostProcessing";
 
@@ -160,6 +161,24 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    generateLayoutSuggestion: Effect.fn("TextGeneration.generateLayoutSuggestion")(
+      function (input) {
+        return generate(
+          "generateLayoutSuggestion",
+          input.modelSelection,
+          null,
+          (service, modelSelection) =>
+            service.generateLayoutSuggestion
+              ? service.generateLayoutSuggestion({ ...input, modelSelection })
+              : Effect.fail(
+                  new TextGenerationError({
+                    operation: "generateLayoutSuggestion",
+                    detail: "This provider does not support layout suggestions.",
+                  }),
+                ),
+        );
+      },
+    ),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",

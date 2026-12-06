@@ -518,12 +518,8 @@ const make = Effect.gen(function* () {
 
     const reused = input.reusedWorktree;
     const tracked = input.workspaceStrategy.type === "worktree" || reused !== undefined;
-    let createdWorktreePath: string | null = null;
-    let createdBranch: string | null = null;
     let setupTerminalId: string | null = null;
-    let workspaceRecorded = false;
-    let runReleased = false;
-    // Stop background renames before forgetting worktrees; completed renames record them again.
+    // Cancelling setup must also stop its background rename.
     let branchRename: Fiber.Fiber<unknown> | null = null;
     if (input.workspaceStrategy.type === "worktree") {
       yield* setupTracker.begin({
@@ -719,11 +715,6 @@ const make = Effect.gen(function* () {
             },
             {
               progress: {
-                onWorktreeClaimed: (path) =>
-                  Effect.sync(() => {
-                    createdWorktreePath = path;
-                    createdBranch = branch;
-                  }),
                 onCheckoutProgress: (progress) =>
                   setupTracker.stage(threadId, "checkout", { percent: progress.percent }),
                 onSubmodulesStarted: () =>
@@ -783,8 +774,6 @@ const make = Effect.gen(function* () {
           );
         worktreePath = worktree.worktree.path;
         branch = worktree.worktree.refName;
-        createdWorktreePath = worktreePath;
-        createdBranch = branch;
         yield* setupTracker.update(threadId, (snapshot) => ({
           ...snapshot,
           worktreePath,
@@ -810,7 +799,6 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
       }
-      workspaceRecorded = true;
 
       if (
         reused === undefined &&
@@ -830,15 +818,7 @@ const make = Effect.gen(function* () {
                 newBranch,
                 ...(exactName ? { exactName: true } : {}),
               })
-              .pipe(
-                // A cancel must see the renamed branch, or its cleanup deletes the old name.
-                Effect.tap((renamed) =>
-                  Effect.sync(() => {
-                    createdBranch = renamed.branch;
-                  }),
-                ),
-                Effect.uninterruptible,
-              ),
+              .pipe(Effect.uninterruptible),
           ),
           Effect.flatMap((renamed) =>
             Effect.gen(function* () {
@@ -1008,15 +988,7 @@ const make = Effect.gen(function* () {
             threadId,
             runId,
           })
-          .pipe(
-            Effect.mapError(mapError(input, "release-run", threadId)),
-            Effect.tap(() =>
-              Effect.sync(() => {
-                runReleased = true;
-              }),
-            ),
-            Effect.uninterruptible,
-          );
+          .pipe(Effect.mapError(mapError(input, "release-run", threadId)), Effect.uninterruptible);
       }
       yield* setupTracker.stageStatus(threadId, "agent", "done");
       yield* awaitAsyncSetup;
@@ -1034,50 +1006,8 @@ const make = Effect.gen(function* () {
             yield* terminals
               .close({ threadId, terminalId: setupTerminalId, deleteHistory: true })
               .pipe(Effect.ignore);
-          if (
-            tracked &&
-            createdWorktreePath &&
-            ((cancelled && !runReleased) || !workspaceRecorded)
-          ) {
-            if (branchRename !== null) yield* Fiber.interrupt(branchRename);
-            const removedPath = createdWorktreePath;
-            const removedBranch = createdBranch;
-            // Forget worktrees only after removal succeeds; failed removals must not reuse partially written checkouts.
-            yield* git
-              .removeWorktree({ cwd: project.workspaceRoot, path: removedPath, force: true })
-              .pipe(
-                Effect.andThen(
-                  removedBranch === null
-                    ? Effect.void
-                    : git
-                        .deleteLocalBranch({
-                          cwd: project.workspaceRoot,
-                          refName: removedBranch,
-                          force: true,
-                        })
-                        .pipe(Effect.ignoreCause({ log: true })),
-                ),
-                Effect.andThen(
-                  threads
-                    .dispatch({
-                      type: "thread.metadata.update",
-                      commandId: CommandId.make(`${input.commandId}:cancel-workspace`),
-                      threadId,
-                      worktreePath: null,
-                      branch: null,
-                    })
-                    .pipe(Effect.ignore),
-                ),
-                Effect.catchCause((removeCause) =>
-                  Effect.logWarning("Failed to remove an abandoned thread worktree", {
-                    commandId: input.commandId,
-                    threadId,
-                    path: removedPath,
-                    cause: removeCause,
-                  }),
-                ),
-              );
-          }
+          // Cancelling setup must not delete a registered worktree or its branch.
+          if (branchRename !== null) yield* Fiber.interrupt(branchRename);
         }),
       ),
     );

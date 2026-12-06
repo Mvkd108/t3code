@@ -4,6 +4,19 @@ T3 Code uses Claude Code's login and configuration. Start with the default provi
 for one account; [provider setup](./install.md#providers) covers installation and
 shared provider settings.
 
+Review Workspace releases require a separately installed Claude Agent SDK on the
+connected server. Install it in a directory you control:
+
+```sh
+npm install --prefix /path/to/claude-sdk @anthropic-ai/claude-agent-sdk@0.3.276
+```
+
+Set `T3CODE_CLAUDE_SDK_PATH` to the absolute path of
+`/path/to/claude-sdk/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs` before
+starting the server. On Windows, use a Windows directory and absolute path.
+Claude Code still needs its own installation and login. Missing SDK setup is
+reported by provider health and prevents Claude sessions from starting.
+
 ## Separate accounts or configurations
 
 Use a separate Claude config directory for each account. This also works for named
@@ -32,10 +45,22 @@ custom setting changes `CLAUDE_CONFIG_DIR`, leaving `HOME` and the system keycha
 location intact. Use the same variable for the login command. Setting `HOME`
 instead can put credentials where this provider will not find them.
 
-Check the account reported in provider settings after signing in. Existing
-threads can switch only between Claude instances with the same config directory.
-Separate account directories stay isolated, including their local conversation
-state. Claude does not have Codex's shared-home and shadow-home arrangement.
+Check the account reported in provider settings after signing in. Select the
+other account in the chat's model picker; it takes effect on your next message.
+The project and saved app conversation stay in place when you switch accounts.
+
+When exactly one other signed-in Claude instance is ready and offers the selected
+model, **Use [account name]** beside the model picker selects it in one click.
+With more accounts, a different model, or an unavailable account, use the picker.
+The shortcut does not send a message, rerun work, or sign out the current account.
+
+Instances with the same config directory can resume the native Claude conversation.
+Separate account directories keep their native conversations isolated. Native V2
+chats continue through a [portable context handoff](./portable-handoffs.md), which
+starts or continues the target account's conversation using saved app history.
+It does not transfer hidden provider state or preserve the original prompt cache,
+and can increase input usage. Threads that do not support handoff require a new
+chat. Claude does not have Codex's shared-home and shadow-home arrangement.
 
 For presets that differ only in API keys or endpoints, use the instance's
 **Environment variables**. Variable assignments do not belong in **Launch arguments**.

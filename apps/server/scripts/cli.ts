@@ -92,6 +92,10 @@ const buildCmd = Command.make(
       const webDist = path.join(repoRoot, "apps/web/dist");
       const clientTarget = path.join(serverDir, "dist/client");
 
+      for (const notice of ["LICENSE", "LICENSE-APACHE", "NOTICE", "THIRD_PARTY_NOTICES.md"]) {
+        yield* fs.copyFile(path.join(repoRoot, notice), path.join(serverDir, "dist", notice));
+      }
+
       if (yield* fs.exists(webDist)) {
         yield* fs.copy(webDist, clientTarget);
         yield* applyDevelopmentIconOverrides(repoRoot, serverDir);

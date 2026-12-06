@@ -418,6 +418,24 @@ it.effect("records accepted billed turn usage once without billing the context w
       },
       event: { type: "provider_turn.updated" as const, driver: CODEX_DRIVER, providerTurn },
     };
+    const reported = yield* ingestor.normalize(input);
+    const receipt = reported.find((event) => event.type === "provider-turn.updated");
+    assert.equal(
+      receipt?.type === "provider-turn.updated" && receipt.payload.providerTerminalObserved,
+      true,
+    );
+    const started = yield* ingestor.normalize({
+      ...input,
+      event: {
+        ...input.event,
+        providerTurn: { ...providerTurn, status: "running", completedAt: null },
+      },
+    });
+    const intent = started.find((event) => event.type === "provider-turn.updated");
+    assert.equal(
+      intent?.type === "provider-turn.updated" && intent.payload.providerTerminalObserved,
+      false,
+    );
     yield* ingestor.ingestNormalized(input);
     yield* ingestor.ingestNormalized(input);
     const ignored = yield* ingestor.ingestNormalized({

@@ -1,0 +1,232 @@
+{
+  "version": 1,
+  "description": "Reviewed license dispositions for Review Workspace Next. Consumed by scripts/check-licenses.mjs. A production dependency whose license is not in the allowlist and has no packageOverride with action 'allow' or 'review' fails the release gate. Add an entry only after reviewing the actual upstream license text; record where you found it in 'source'.",
+  "acceptedLicenseExpressions": {
+    "MIT": {
+      "action": "allow"
+    },
+    "Apache-2.0": {
+      "action": "allow"
+    },
+    "ISC": {
+      "action": "allow"
+    },
+    "BSD-2-Clause": {
+      "action": "allow"
+    },
+    "BSD-3-Clause": {
+      "action": "allow"
+    },
+    "0BSD": {
+      "action": "allow"
+    },
+    "BlueOak-1.0.0": {
+      "action": "allow"
+    },
+    "CC0-1.0": {
+      "action": "allow"
+    },
+    "CC-BY-4.0": {
+      "action": "allow"
+    },
+    "Python-2.0": {
+      "action": "allow"
+    },
+    "Unlicense": {
+      "action": "allow"
+    },
+    "OFL-1.1": {
+      "action": "allow"
+    },
+    "Zlib": {
+      "action": "allow"
+    },
+    "(MIT OR Apache-2.0)": {
+      "action": "allow",
+      "note": "elect MIT"
+    },
+    "MIT OR Apache-2.0": {
+      "action": "allow",
+      "note": "elect MIT"
+    },
+    "MIT AND Apache-2.0": {
+      "action": "allow"
+    },
+    "MIT AND OFL-1.1": {
+      "action": "allow"
+    },
+    "MIT AND Zlib": {
+      "action": "allow"
+    },
+    "(MIT AND Zlib)": {
+      "action": "allow"
+    },
+    "(MIT OR CC0-1.0)": {
+      "action": "allow",
+      "note": "elect MIT"
+    },
+    "(MIT OR GPL-3.0-or-later)": {
+      "action": "allow",
+      "note": "elect MIT"
+    },
+    "(BSD-3-Clause OR GPL-2.0)": {
+      "action": "allow",
+      "note": "elect BSD-3-Clause"
+    },
+    "(AFL-2.1 OR BSD-3-Clause)": {
+      "action": "allow",
+      "note": "elect BSD-3-Clause"
+    },
+    "MPL-2.0": {
+      "action": "review",
+      "note": "File-level copyleft. Bundled lightningcss binaries must retain their MPL notices; see THIRD_PARTY_NOTICES.md."
+    },
+    "LGPL-3.0": {
+      "action": "review",
+      "note": "Weak copyleft. heic-to must satisfy LGPL relink/source obligations if bundled. See THIRD_PARTY_NOTICES.md."
+    },
+    "LGPL-3.0-or-later": {
+      "action": "review",
+      "note": "Weak copyleft. sharp libvips native libraries must satisfy LGPL relink/source obligations if bundled. See THIRD_PARTY_NOTICES.md."
+    },
+    "Apache-2.0 AND LGPL-3.0-or-later": {
+      "action": "review",
+      "note": "sharp Windows native library carries both; the LGPL obligation applies."
+    }
+  },
+  "packageOverrides": {
+    "@bruits/satteri-linux-x64-gnu": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "satteri@0.9.3 package LICENSE (platform binding omits the package.json license field)"
+    },
+    "@bruits/satteri-linux-x64-musl": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "satteri@0.9.3 package LICENSE (platform binding omits the package.json license field)"
+    },
+    "@bruits/satteri-win32-x64-msvc": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "satteri@0.9.3 package LICENSE (platform binding omits the package.json license field)"
+    },
+    "@t3tools/mobile-review-diff-native": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "workspace package; inherits the repository license"
+    },
+    "@t3tools/mobile-terminal-native": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "workspace package; inherits the repository license"
+    },
+    "@yuku-parser/binding-linux-x64-gnu": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@yuku-parser/binding-linux-x64-musl": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@yuku-parser/binding-win32-x64": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@yuku-codegen/binding-linux-x64-gnu": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@yuku-codegen/binding-linux-x64-musl": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@yuku-codegen/binding-win32-x64": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "https://github.com/yuku-toolchain/yuku/blob/main/LICENSE; the published platform binding omits the license field"
+    },
+    "@anthropic-ai/claude-agent-sdk": {
+      "license": "SEE LICENSE IN node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md",
+      "action": "unresolved",
+      "note": "Proprietary terms of use ('Anthropic PBC. All rights reserved.'), not an open-source license. Owner decision required before distributing a product that bundles it.",
+      "source": "https://github.com/anthropics/claude-agent-sdk-typescript"
+    },
+    "@bufbuild/protobuf": {
+      "license": "Apache-2.0 AND BSD-3-Clause",
+      "action": "review",
+      "source": "@bufbuild/protobuf@1.10.0 package.json SPDX expression; upstream third-party-licenses.config.json packageOverrides",
+      "note": "Retain both Apache and BSD notices; upstream generated-notice configuration preserves Buf and Google copyrights."
+    },
+    "@csstools/color-helpers": {
+      "license": "MIT-0",
+      "action": "allow",
+      "source": "@csstools/color-helpers@6.1.1 published LICENSE.md",
+      "note": "MIT No Attribution text inspected on 2026-10-09."
+    },
+    "@csstools/css-syntax-patches-for-csstree": {
+      "license": "MIT-0",
+      "action": "allow",
+      "source": "@csstools/css-syntax-patches-for-csstree@1.1.14 published LICENSE.md",
+      "note": "MIT No Attribution text inspected on 2026-10-09."
+    },
+    "jsbi": {
+      "license": "Apache-2.0",
+      "action": "allow",
+      "source": "jsbi@2.0.5 published LICENSE",
+      "note": "Package omits license metadata; published file contains Apache License Version 2.0."
+    },
+    "khroma": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "khroma@2.1.0 published license",
+      "note": "Package omits license metadata; published MIT text inspected on 2026-10-09."
+    },
+    "map-stream": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "map-stream@0.1.0 published LICENCE",
+      "note": "Package omits license metadata; published MIT permission and notice text inspected on 2026-10-09."
+    },
+    "@nornagon/put": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "@nornagon/put@0.0.8 published LICENSE",
+      "note": "Legacy MIT/X11 label; published file is the MIT license text."
+    },
+    "dompurify": {
+      "license": "Apache-2.0",
+      "action": "allow",
+      "source": "dompurify@3.4.16 published LICENSE and package.json",
+      "note": "Elect Apache-2.0 from the declared MPL-2.0 OR Apache-2.0 dual license."
+    },
+    "pause-stream": {
+      "license": "MIT",
+      "action": "allow",
+      "source": "pause-stream@0.0.11 published LICENSE",
+      "note": "Elect MIT from the published dual MIT/Apache license; Apache2 metadata is a legacy spelling."
+    },
+    "@cursor/sdk": {
+      "license": "SEE LICENSE IN LICENSE.md",
+      "action": "unresolved",
+      "source": "@cursor/sdk@1.0.35 published LICENSE.md; https://cursor.com/terms-of-service",
+      "note": "Anysphere reserves all rights; published SDK terms are proprietary. Redistribution approval remains unresolved; do not ship upstream bundled SDKs merely because the surrounding T3 source is MIT."
+    },
+    "@cursor/sdk-linux-x64": {
+      "license": "SEE LICENSE IN LICENSE.md",
+      "action": "unresolved",
+      "source": "@cursor/sdk@1.0.35 published LICENSE.md; https://cursor.com/terms-of-service",
+      "note": "Anysphere reserves all rights; published SDK terms are proprietary. Redistribution approval remains unresolved; do not ship upstream bundled SDKs merely because the surrounding T3 source is MIT."
+    },
+    "@cursor/sdk-win32-x64": {
+      "license": "SEE LICENSE IN LICENSE.md",
+      "action": "unresolved",
+      "source": "@cursor/sdk@1.0.35 published LICENSE.md; https://cursor.com/terms-of-service",
+      "note": "Anysphere reserves all rights; published SDK terms are proprietary. Redistribution approval remains unresolved; do not ship upstream bundled SDKs merely because the surrounding T3 source is MIT."
+    }
+  }
+}

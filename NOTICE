@@ -1,0 +1,16 @@
+Review Workspace Next
+Copyright 2026 Madhav
+
+This product is a fork of T3 Code (https://github.com/pingdotgg/t3code),
+Copyright (c) 2026 T3 Tools Inc., which is licensed under the MIT License.
+The T3 Code MIT license text is preserved verbatim in LICENSE at the
+repository root. T3 Code is not relicensed by this project.
+
+The original Review Workspace work carried into and extended by this fork is
+Copyright 2026 Madhav and is licensed under the Apache License, Version 2.0.
+The Apache-2.0 license text is provided in LICENSE-APACHE. Where a file was
+modified in this fork relative to its upstream or original form, that change
+is a modification by the copyright holder named above.
+
+Third-party components bundled or generated into this product and their
+required notices are inventoried in THIRD_PARTY_NOTICES.md.

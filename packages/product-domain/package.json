@@ -1,0 +1,90 @@
+{
+  "name": "@review-workspace-next/product-domain",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./agentProfile": {
+      "types": "./src/agentProfile.ts",
+      "import": "./src/agentProfile.ts"
+    },
+    "./modelSelection": {
+      "types": "./src/modelSelection.ts",
+      "import": "./src/modelSelection.ts"
+    },
+    "./resolution": {
+      "types": "./src/resolution.ts",
+      "import": "./src/resolution.ts"
+    },
+    "./controller": {
+      "types": "./src/controller.ts",
+      "import": "./src/controller.ts"
+    },
+    "./executionTarget": {
+      "types": "./src/executionTarget.ts",
+      "import": "./src/executionTarget.ts"
+    },
+    "./structuredPlan": {
+      "types": "./src/structuredPlan.ts",
+      "import": "./src/structuredPlan.ts"
+    },
+    "./planLifecycle": {
+      "types": "./src/planLifecycle.ts",
+      "import": "./src/planLifecycle.ts"
+    },
+    "./planValidation": {
+      "types": "./src/planValidation.ts",
+      "import": "./src/planValidation.ts"
+    },
+    "./planFingerprint": {
+      "types": "./src/planFingerprint.ts",
+      "import": "./src/planFingerprint.ts"
+    },
+    "./coordinatorProposal": {
+      "types": "./src/coordinatorProposal.ts",
+      "import": "./src/coordinatorProposal.ts"
+    },
+    "./coordinatorConversation": {
+      "types": "./src/coordinatorConversation.ts",
+      "import": "./src/coordinatorConversation.ts"
+    },
+    "./fingerprint": {
+      "types": "./src/fingerprint.ts",
+      "import": "./src/fingerprint.ts"
+    },
+    "./trustedCheck": {
+      "types": "./src/trustedCheck.ts",
+      "import": "./src/trustedCheck.ts"
+    },
+    "./verificationEvidence": {
+      "types": "./src/verificationEvidence.ts",
+      "import": "./src/verificationEvidence.ts"
+    },
+    "./humanAcceptance": {
+      "types": "./src/humanAcceptance.ts",
+      "import": "./src/humanAcceptance.ts"
+    },
+    "./leases": {
+      "types": "./src/leases.ts",
+      "import": "./src/leases.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@review-workspace-next/harness": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.67.1",
+    "@effect/vitest": "catalog:",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

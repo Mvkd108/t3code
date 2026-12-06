@@ -19,13 +19,25 @@ describe("resolveOpenCodeServerPassword", () => {
     ).toBe("settings-password");
   });
 
-  it("does not send an inherited local password to an external server", () => {
+  it("loads the external server password from the environment when settings are absent", () => {
+    // The OPENCODE_SERVER_PASSWORD environment variable is the credential source
+    // for the opencode server, spawned or external, so it never has to live in
+    // the on-disk settings file.
     expect(
       OpenCodeRuntime.resolveOpenCodeServerPassword(
         { external: true, environment: { OPENCODE_SERVER_PASSWORD: "local-secret" } },
         { OPENCODE_SERVER_PASSWORD: "inherited-secret" },
       ),
-    ).toBeUndefined();
+    ).toBe("local-secret");
+  });
+
+  it("falls back to the inherited environment for an external server", () => {
+    expect(
+      resolveOpenCodeServerPassword(
+        { external: true },
+        { OPENCODE_SERVER_PASSWORD: "inherited-secret" },
+      ),
+    ).toBe("inherited-secret");
   });
 });
 

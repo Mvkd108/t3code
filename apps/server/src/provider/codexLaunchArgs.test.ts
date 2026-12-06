@@ -3,10 +3,49 @@ import * as NodeAssert from "node:assert/strict";
 import { describe, it } from "vite-plus/test";
 
 import {
+  resolveCodexLaunchArgs,
   codexAppServerArgs,
   codexExecLaunchArgs,
   codexMcpListLaunchArgs,
 } from "./codexLaunchArgs.ts";
+
+describe("resolveCodexLaunchArgs", () => {
+  it("uses T3CODE_CODEX_LAUNCH_ARGS before configured settings", () => {
+    NodeAssert.equal(
+      resolveCodexLaunchArgs(" --strict-config ", { T3CODE_CODEX_LAUNCH_ARGS: "--enable foo" }),
+      "--enable foo",
+    );
+  });
+
+  it("uses configured settings when T3CODE_CODEX_LAUNCH_ARGS is empty", () => {
+    NodeAssert.equal(
+      resolveCodexLaunchArgs(" --strict-config ", { T3CODE_CODEX_LAUNCH_ARGS: "   " }),
+      "--strict-config",
+    );
+  });
+
+  it("ignores whitespace-only environment values", () => {
+    NodeAssert.equal(resolveCodexLaunchArgs("", { T3CODE_CODEX_LAUNCH_ARGS: "   " }), "");
+  });
+
+  it("finds nothing when a curated environment omits the override", () => {
+    NodeAssert.equal(resolveCodexLaunchArgs("", { PATH: "/usr/bin" }), "");
+  });
+
+  it("callers must fall back to the process environment themselves", () => {
+    const processEnv = { T3CODE_CODEX_LAUNCH_ARGS: "--config service_tier=fast" };
+    const curated = { PATH: "/usr/bin" };
+
+    // What the session path used to do: the override is lost.
+    NodeAssert.equal(resolveCodexLaunchArgs("", curated), "");
+
+    // What both the probe path and the session path now do.
+    NodeAssert.equal(
+      resolveCodexLaunchArgs("", { ...processEnv, ...curated }),
+      "--config service_tier=fast",
+    );
+  });
+});
 
 describe("codexAppServerArgs", () => {
   it.each([

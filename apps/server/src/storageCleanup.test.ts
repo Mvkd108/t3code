@@ -2602,7 +2602,7 @@ describe("storage cleanup reports and local file policies", () => {
         }),
       ),
   );
-  it.effect("automatically removes an eligible archived thread checkout", () =>
+  it.effect("preserves an eligible archived thread checkout during automatic cleanup", () =>
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
@@ -2623,17 +2623,10 @@ describe("storage cleanup reports and local file policies", () => {
         yield* fixture.service.drain;
         expect(report).toMatchObject({
           trigger: "automatic",
-          counts: { removed: 1, kept: 0, failed: 0 },
-          entries: [
-            {
-              threadId: "thread-1",
-              path: fixture.worktree,
-              outcome: "removed",
-              reason: "Inactive for 30 days",
-            },
-          ],
+          counts: { removed: 0, kept: 0, failed: 0 },
+          entries: [],
         });
-        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
       }),
     ),
   );

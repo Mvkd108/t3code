@@ -549,3 +549,17 @@ describe("server model preferences", () => {
     expect(decodeServerSettingsPatch(input)).toEqual(input);
   });
 });
+
+describe("Review Workspace project folders", () => {
+  it("defaults to folders while preserving an explicit choice", () => {
+    expect(decodeClientSettings({}).boringSidebarEnabled).toBe(true);
+    for (const enabled of [true, false]) {
+      expect(decodeClientSettings({ boringSidebarEnabled: enabled }).boringSidebarEnabled).toBe(
+        enabled,
+      );
+      expect(
+        decodeClientSettingsPatch({ boringSidebarEnabled: enabled }).boringSidebarEnabled,
+      ).toBe(enabled);
+    }
+  });
+});

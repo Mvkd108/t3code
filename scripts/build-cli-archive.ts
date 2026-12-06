@@ -631,6 +631,9 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   const stageRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-archive-" });
   const contentDir = path.join(stageRoot, stem);
   yield* fs.makeDirectory(contentDir, { recursive: true });
+  for (const notice of ["LICENSE", "LICENSE-APACHE", "NOTICE", "THIRD_PARTY_NOTICES.md"]) {
+    yield* fs.copyFile(path.join(repoRoot, notice), path.join(contentDir, notice));
+  }
 
   yield* Effect.log(`[cli-archive] Staging ${stem}...`);
   yield* fs.copyFile(builtExecutable, path.join(contentDir, executableName));

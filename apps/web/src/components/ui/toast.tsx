@@ -103,6 +103,7 @@ function createBufferedToastManager(): BaseToastManager {
 }
 
 const toastManager = createBufferedToastManager();
+const sessionToastManager = createBufferedToastManager();
 const anchoredToastManager = createBufferedToastManager();
 type ToastId = ReturnType<typeof toastManager.add>;
 const threadToastVisibleTimeoutRemainingMs = new Map<ToastId, number>();
@@ -558,11 +559,22 @@ function ToastProvider({ children, position = "top-right", ...props }: ToastProv
     <Toast.Provider toastManager={toastManager} {...props}>
       {children}
       <Toasts position={position} />
+      <Toast.Provider toastManager={sessionToastManager} timeout={9000} limit={3}>
+        <Toasts position="top-center" manager={sessionToastManager} sessionPill />
+      </Toast.Provider>
     </Toast.Provider>
   );
 }
 
-function Toasts({ position }: { position: ToastPosition }) {
+function Toasts({
+  position,
+  manager = toastManager,
+  sessionPill = false,
+}: {
+  position: ToastPosition;
+  manager?: typeof toastManager;
+  sessionPill?: boolean;
+}) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const activeThreadRef = useActiveThreadRefFromRoute();
   const isTop = position.startsWith("top");
@@ -573,13 +585,14 @@ function Toasts({ position }: { position: ToastPosition }) {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes the module-level remaining-time map of toasts the manager has dropped
   useEffect(() => {
+    if (sessionPill) return;
     const activeToastIds = new Set(toasts.map((toast) => toast.id));
     for (const toastId of threadToastVisibleTimeoutRemainingMs.keys()) {
       if (!activeToastIds.has(toastId)) {
         threadToastVisibleTimeoutRemainingMs.delete(toastId);
       }
     }
-  }, [toasts]);
+  }, [toasts, sessionPill]);
 
   return (
     <Toast.Portal data-slot="toast-portal">
@@ -591,9 +604,11 @@ function Toasts({ position }: { position: ToastPosition }) {
           "data-[position*=left]:left-(--toast-inset)",
           "data-[position*=right]:right-(--toast-inset)",
           "data-[position*=center]:-translate-x-1/2 data-[position*=center]:left-1/2",
+          sessionPill && "max-w-110 [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(4)]",
         )}
         data-position={position}
         data-slot="toast-viewport"
+        data-session-pills={sessionPill || undefined}
         style={
           {
             "--toast-frontmost-height": `${visibleToastLayout.frontmostHeight}px`,
@@ -648,8 +663,11 @@ function Toasts({ position }: { position: ToastPosition }) {
                 "data-expanded:data-ending-style:data-[swipe-direction=right]:transform-[translateX(calc(var(--toast-swipe-movement-x)+100%+var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
                 "data-expanded:data-ending-style:data-[swipe-direction=up]:transform-[translateY(calc(var(--toast-swipe-movement-y)-100%-var(--toast-inset)))]",
                 "data-expanded:data-ending-style:data-[swipe-direction=down]:transform-[translateY(calc(var(--toast-swipe-movement-y)+100%+var(--toast-inset)))]",
+                sessionPill &&
+                  "rounded-3xl border border-border/70 bg-popover/95 motion-reduce:transition-none [&_[data-slot=toast-description]]:truncate [&_[data-slot=toast-description]]:text-xs [&_[data-slot=toast-title]]:text-[13px]",
               )}
               data-position={position}
+              data-session-pill={sessionPill || undefined}
               key={toast.id}
               style={
                 {
@@ -666,18 +684,18 @@ function Toasts({ position }: { position: ToastPosition }) {
               }
               toast={toast}
             >
-              <ThreadToastVisibleAutoDismiss
-                dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
-                toastId={toast.id}
-              />
+              {!sessionPill && (
+                <ThreadToastVisibleAutoDismiss
+                  dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
+                  toastId={toast.id}
+                />
+              )}
               <div className={toastCornerDismissClass}>
                 <button
                   aria-label="Dismiss notification"
-                  className={toastCornerOrbClass}
+                  className={cn(toastCornerOrbClass, sessionPill && "size-8")}
                   data-slot="toast-close"
-                  onClick={() =>
-                    handleToastDismissClick(toastManager, toast.id, toast.data?.onClose)
-                  }
+                  onClick={() => handleToastDismissClick(manager, toast.id, toast.data?.onClose)}
                   type="button"
                 >
                   <XIcon className="size-3" strokeWidth={2.25} />
@@ -816,6 +834,7 @@ export {
   ToastProvider,
   type ToastPosition,
   toastManager,
+  sessionToastManager,
   AnchoredToastProvider,
   anchoredToastManager,
 };

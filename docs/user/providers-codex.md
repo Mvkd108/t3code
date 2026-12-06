@@ -97,14 +97,23 @@ store, configure file storage for this setup. See
 [OpenAI's credential storage guide](https://learn.chatgpt.com/docs/auth#credential-storage).
 
 Use a completely separate **CODEX_HOME path**, with no shadow home, when you want
-separate Codex sessions and configuration. That instance cannot continue threads
-from the other home.
+separate Codex sessions and configuration. It cannot directly resume native
+threads from the other home. Native V2 app chats can continue through a
+[portable context handoff](./portable-handoffs.md) instead; their saved history
+stays in the same project, but handoff can increase input usage.
 
 ## Switch accounts in an existing thread
 
-Choose the other account from the thread's model picker. T3 Code offers compatible
-Codex instances that share the thread's **CODEX_HOME path**. Changing accounts does
-not move the conversation into a separate Codex home.
+Choose the other account from the thread's model picker; it takes effect on the
+next message. Compatible Codex instances that share the thread's **CODEX_HOME
+path** resume the native conversation under the selected login. Separate homes
+use a portable handoff when supported. Neither path removes your saved app chat
+or changes its project. A turn already running stays on the account that started it.
+
+When exactly one other signed-in Codex instance is ready and offers the selected
+model, **Use [account name]** beside the model picker selects it in one click.
+With more accounts, a different model, or an unavailable account, use the picker.
+The shortcut does not send a message, rerun work, or sign out the current account.
 
 If the account is missing from the picker, compare the home paths in provider
 settings. If two instances show the same unexpected account or models, check their

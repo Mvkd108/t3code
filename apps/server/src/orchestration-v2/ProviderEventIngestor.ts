@@ -541,7 +541,15 @@ export const layer: Layer.Layer<
                 yield* makeDomainEvent(input, {
                   type: "provider-turn.updated",
                   ...(input.event.threadId === undefined ? {} : { threadId: input.event.threadId }),
-                  payload: input.event.providerTurn,
+                  payload: {
+                    ...input.event.providerTurn,
+                    providerTerminalObserved: [
+                      "completed",
+                      "interrupted",
+                      "failed",
+                      "cancelled",
+                    ].includes(input.event.providerTurn.status),
+                  },
                   nodeId: input.event.providerTurn.nodeId,
                 }),
               ];

@@ -212,3 +212,12 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 ## Additional tips
 
 - Security is important, but should not be over-indexed on, especially for dev mode/maintainer-only features.
+
+## Review Workspace
+
+This fork adds the Review Workspace layer. Before changing it, read
+`context/README.md` and the files it links; invariants are in
+`docs/adr/0001-review-workspace-invariants.md`. After each coherent slice,
+update `context/CURRENT.md`, `context/NEXT.md` and a dated note under
+`context/sessions/`. Git and trusted checks decide merge readiness; never
+delete a registered worktree implicitly.

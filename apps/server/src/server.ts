@@ -222,6 +222,26 @@ import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { acceptsPrivateNetworkConnection, loopbackUrlHostForAddress } from "./startupAccess.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
+import { productHttpApiLayer } from "./product/http.ts";
+import { refuseNonLoopbackBinding } from "./product/loopbackBinding.ts";
+import { VerificationLive } from "./product/verification.ts";
+import { ProjectReviewLive } from "./product/projectReview.ts";
+import { BrowserChecksLive } from "./product/browserChecks.ts";
+import { PreviewBrowserCheckExecutorLive } from "./product/previewBrowserCheckExecutor.ts";
+import { CoordinatorContextSupplierLive } from "./product/coordinatorContext.ts";
+import { T3RuntimeLive } from "./product/t3Runtime.ts";
+import { T3HarnessLive } from "@review-workspace-next/harness-t3";
+import {
+  CoordinatorLive,
+  PipelineSchedulerDaemonLive,
+  PipelineSchedulerLive,
+  ProductDispatchLive,
+  ProductRunLive,
+  ProductStoreLive,
+  RunEventConsumerDaemonLive,
+  RunEventConsumerLive,
+} from "@review-workspace-next/product-store";
+import { ProductHttpApi } from "@review-workspace-next/product-store/http";
 import * as NetService from "@t3tools/shared/Net";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import {
@@ -823,6 +843,16 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+const productSurfaceLoopbackGuard = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const refusal = refuseNonLoopbackBinding(config.host);
+    if (refusal) {
+      return yield* Effect.die(new Error(refusal.reason));
+    }
+  }),
+);
+
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -837,13 +867,106 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
     ),
+    HttpApiBuilder.layer(ProductHttpApi).pipe(
+      Layer.provide(productSurfaceLoopbackGuard),
+      Layer.provide(productHttpApiLayer),
+      Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+      Layer.provide(
+        ProductDispatchLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+        ),
+      ),
+      Layer.provide(
+        ProductRunLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+          Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+        ),
+      ),
+      Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+      Layer.provide(
+        VerificationLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+        ),
+      ),
+      Layer.provide(
+        ProjectReviewLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+          Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+        ),
+      ),
+      Layer.provide(
+        BrowserChecksLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+          Layer.provide(
+            VerificationLive.pipe(
+              Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+            ),
+          ),
+          Layer.provide(PreviewBrowserCheckExecutorLive),
+        ),
+      ),
+      Layer.provide(
+        CoordinatorLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+          Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+          Layer.provide(
+            CoordinatorContextSupplierLive.pipe(
+              Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+              Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+            ),
+          ),
+        ),
+      ),
+      Layer.provide(
+        RunEventConsumerDaemonLive.pipe(
+          Layer.provide(
+            RunEventConsumerLive.pipe(
+              Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+              Layer.provide(
+                ProductRunLive.pipe(
+                  Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+                  Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+                ),
+              ),
+              Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+            ),
+          ),
+        ),
+      ),
+      Layer.provide(
+        PipelineSchedulerLive.pipe(
+          Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+          Layer.provide(
+            ProductRunLive.pipe(
+              Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+              Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+            ),
+          ),
+        ),
+      ),
+      Layer.provide(
+        PipelineSchedulerDaemonLive.pipe(
+          Layer.provide(
+            PipelineSchedulerLive.pipe(
+              Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+              Layer.provide(
+                ProductRunLive.pipe(
+                  Layer.provide(ProductStoreLive.pipe(Layer.provide(layerPersistence))),
+                  Layer.provide(T3HarnessLive.pipe(Layer.provide(T3RuntimeLive))),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      Layer.provide(AuthHttp.layerAuthenticatedAuth),
+    ),
     ServerHttp.layerOtlpTracesProxyRoute,
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     GuestHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
-    ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
   ),

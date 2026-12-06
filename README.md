@@ -1,3 +1,14 @@
+# Review Workspace Next
+
+> Internal prototype. This repository is a fork of
+> [T3 Code](https://github.com/pingdotgg/t3code) (MIT, Copyright (c) 2026 T3
+> Tools Inc.). Attribution and license material are preserved; see
+> `THIRD_PARTY_NOTICES.md` and `docs/internals/fork-foundation.md` for the
+> exact upstream commit and sync procedure. This prototype is not affiliated
+> with, endorsed by, or published by T3 Tools Inc.
+
+---
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />

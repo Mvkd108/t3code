@@ -1,0 +1,85 @@
+{
+  "name": "@review-workspace-next/product-store",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./migrations": {
+      "types": "./src/migrations.ts",
+      "import": "./src/migrations.ts"
+    },
+    "./ProductStore": {
+      "types": "./src/ProductStore.ts",
+      "import": "./src/ProductStore.ts"
+    },
+    "./ProductStoreLive": {
+      "types": "./src/ProductStoreLive.ts",
+      "import": "./src/ProductStoreLive.ts"
+    },
+    "./ProductDispatch": {
+      "types": "./src/ProductDispatch.ts",
+      "import": "./src/ProductDispatch.ts"
+    },
+    "./ProductDispatchLive": {
+      "types": "./src/ProductDispatchLive.ts",
+      "import": "./src/ProductDispatchLive.ts"
+    },
+    "./http": {
+      "types": "./src/http.ts",
+      "import": "./src/http.ts"
+    },
+    "./ProductRun": {
+      "types": "./src/ProductRun.ts",
+      "import": "./src/ProductRun.ts"
+    },
+    "./ProductRunLive": {
+      "types": "./src/ProductRunLive.ts",
+      "import": "./src/ProductRunLive.ts"
+    },
+    "./Coordinator": {
+      "types": "./src/Coordinator.ts",
+      "import": "./src/Coordinator.ts"
+    },
+    "./CoordinatorLive": {
+      "types": "./src/CoordinatorLive.ts",
+      "import": "./src/CoordinatorLive.ts"
+    },
+    "./coordinatorPrompt": {
+      "types": "./src/coordinatorPrompt.ts",
+      "import": "./src/coordinatorPrompt.ts"
+    },
+    "./RunEventConsumer": {
+      "types": "./src/RunEventConsumer.ts",
+      "import": "./src/RunEventConsumer.ts"
+    },
+    "./PipelineScheduler": {
+      "types": "./src/PipelineScheduler.ts",
+      "import": "./src/PipelineScheduler.ts"
+    },
+    "./PipelineSchedulerLive": {
+      "types": "./src/PipelineSchedulerLive.ts",
+      "import": "./src/PipelineSchedulerLive.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@review-workspace-next/harness": "workspace:*",
+    "@review-workspace-next/product-domain": "workspace:*",
+    "@t3tools/contracts": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.67.1",
+    "@effect/vitest": "catalog:",
+    "@t3tools/shared": "workspace:*",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

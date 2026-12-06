@@ -78,6 +78,28 @@ export interface ThreadTitleGenerationResult {
   needsRefinement?: boolean | undefined;
 }
 
+export interface LayoutSuggestionBlock {
+  readonly id: string;
+  readonly label: string;
+  readonly allowedRegions: ReadonlyArray<string>;
+}
+
+export interface LayoutSuggestionInput {
+  cwd: string;
+  /** The review state as JSON. Data for the model, never instructions. */
+  factsJson: string;
+  /** The only blocks and regions the model may use. */
+  blocks: ReadonlyArray<LayoutSuggestionBlock>;
+  /** What model and provider to use for generation. */
+  modelSelection: ModelSelection;
+}
+
+export interface LayoutSuggestionResult {
+  /** Untrusted: the caller must validate every placement before rendering. */
+  blocks: ReadonlyArray<{ blockId: string; region: string; prominence: string }>;
+}
+
+/** Commit, change request, branch, and title generation backed by one provider instance. */
 export interface ReviewGuideStackLayer {
   readonly number: number;
   readonly title: string | null;
@@ -131,6 +153,15 @@ export interface ProviderTextGeneration {
     input: BranchNameGenerationInput,
   ) => Effect.Effect<BranchNameGenerationResult, TextGenerationError>;
 
+  /**
+   * Propose an arrangement of review blocks. Optional: providers built without
+   * the shared runner may not offer it.
+   */
+  readonly generateLayoutSuggestion?: (
+    input: LayoutSuggestionInput,
+  ) => Effect.Effect<LayoutSuggestionResult, TextGenerationError>;
+
+  /** Generate a concise thread title from a first message or thread history. */
   readonly generateThreadTitle: (
     input: ThreadTitleGenerationInput,
   ) => Effect.Effect<ThreadTitleGenerationResult, TextGenerationError>;

@@ -3,6 +3,26 @@
 Use a new thread for a separate task. Choose **New worktree** when its code changes
 need a separate branch and working directory.
 
+## Projects and saved conversations
+
+Use **Add project** to link a folder on your machine. Give the project a name in
+its settings, then create separate chats for its tasks. Projects and conversation
+history are saved by this server independently of your Codex or Claude login.
+Switching provider accounts does not remove old chats or move them to another
+project. Account selection controls the next message's provider, not which saved
+chats you can see.
+
+Review Workspace defaults to a folder-style list for fresh settings. Change it with **Settings →
+General → Legacy features → Project folder sidebar**; a saved layout
+choice is kept. Expand a named project to see its chats; **Show more** reveals older
+ones. The flat sidebar also offers a project filter. Archived chats remain in
+the archive until explicitly deleted. Closing a chat view does not delete it.
+
+Compatible accounts resume the native conversation. Other native V2 account or
+provider switches use a [portable handoff](./portable-handoffs.md): visible app
+history stays, but hidden provider state and prompt caches do not carry across.
+Switching does not automatically resend an interrupted request or rerun work.
+
 ## Start a thread
 
 On web and desktop, **New thread** opens the project picker when you have more than one

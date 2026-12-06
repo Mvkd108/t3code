@@ -47,6 +47,21 @@ describe("shouldBundleCliDependency", () => {
     }
   });
 
+  it("leaves bun-only entry points external", () => {
+    assert.strictEqual(shouldBundleCliDependency("@effect/platform-bun"), false);
+    assert.strictEqual(shouldBundleCliDependency("@effect/sql-sqlite-bun"), false);
+  });
+  it("excludes the operator-supplied Claude SDK from bundling and staging", () => {
+    assert.strictEqual(shouldBundleCliDependency("@anthropic-ai/claude-agent-sdk"), false);
+    assert.deepStrictEqual(
+      selectCliRuntimeExternalDependencies({ "@anthropic-ai/claude-agent-sdk": "0.3.260" }),
+      {},
+    );
+  });
+
+  // The real package is `node-gyp-build-optional-packages`, reached by prefix.
+  // It is transitive to a selected dependency root, so the runtime closure test
+  // below ensures it follows that root into the sidecar.
   it("treats prefix-matched siblings as external", () => {
     assert.strictEqual(shouldBundleCliDependency("node-gyp-build-optional-packages"), false);
   });

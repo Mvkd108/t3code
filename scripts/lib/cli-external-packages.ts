@@ -21,7 +21,20 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "utf-8-validate",
 ] as const;
 
-// Match Cursor dependency boundaries so zod does not externalize zod-to-json-schema.
+export const CLI_BUILD_ONLY_EXTERNAL_PREFIXES = [
+  "@effect/platform-bun",
+  "@effect/sql-sqlite-bun",
+] as const;
+
+export const CLI_EXTERNAL_PACKAGE_PREFIXES = [
+  // Operator-supplied SDK: external to the bundle and excluded from the sidecar roots.
+  "@anthropic-ai/claude-agent-sdk",
+  ...CLI_RUNTIME_EXTERNAL_PREFIXES,
+  ...CLI_BUILD_ONLY_EXTERNAL_PREFIXES,
+] as const;
+
+// These are Cursor's disk-backed dependency closure. Match package boundaries
+// so "zod" does not also externalize unrelated packages such as zod-to-json-schema.
 const CURSOR_RUNTIME_DEPENDENCIES = [
   "@bufbuild/protobuf",
   "@connectrpc/connect",
@@ -43,7 +56,10 @@ export function isRuntimeExternalCliDependency(id: string): boolean {
 
 /** Use neverBundle: false from alwaysBundle means no opinion and leaves transitive packages bundled. */
 export function isExternalCliDependency(id: string): boolean {
-  return isRuntimeExternalCliDependency(id);
+  return (
+    isRuntimeExternalCliDependency(id) ||
+    CLI_EXTERNAL_PACKAGE_PREFIXES.some((prefix) => id.startsWith(prefix))
+  );
 }
 
 export function shouldBundleCliDependency(id: string): boolean {

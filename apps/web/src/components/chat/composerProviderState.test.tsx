@@ -5,12 +5,127 @@ import {
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
   type ServerProviderModel,
+  type ServerProvider,
 } from "@t3tools/contracts";
-import { getComposerProviderState, getComposerReasoningStep } from "./composerProviderState";
+import { deriveProviderInstanceEntries, type ProviderInstanceEntry } from "../../providerInstances";
+import {
+  getAlternateComposerAccount,
+  getComposerProviderState,
+  getComposerReasoningStep,
+} from "./composerProviderState";
 import { readPromptUltrathink } from "./TraitsPicker";
 
 const PROVIDER: ProviderDriverKind = ProviderDriverKind.make("codex");
 const MODEL = "test-model";
+
+describe("getAlternateComposerAccount", () => {
+  function account(id: string, driver = "codex", overrides: Partial<ServerProvider> = {}) {
+    return deriveProviderInstanceEntries([
+      {
+        instanceId: ProviderInstanceId.make(id),
+        driver: ProviderDriverKind.make(driver),
+        displayName: id,
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-10-10T00:00:00Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+        ...overrides,
+      },
+    ])[0]!;
+  }
+
+  function selection(entries: ReadonlyArray<ProviderInstanceEntry>) {
+    return {
+      entries,
+      selectedInstanceId: entries[0]!.instanceId,
+      model: MODEL,
+      modelOptionsByInstance: new Map(
+        entries.map((entry) => [entry.instanceId, [{ slug: MODEL }]]),
+      ),
+      getModelDisabledReason: () => null,
+    };
+  }
+
+  it.each(["codex", "claudeAgent"])("selects the sole alternate %s account", (driver) => {
+    const entries = [account("personal", driver), account("work", driver)];
+    expect(getAlternateComposerAccount(selection(entries))).toBe(entries[1]);
+    expect(
+      getAlternateComposerAccount({
+        ...selection(entries),
+        selectedInstanceId: entries[1]!.instanceId,
+      }),
+    ).toBe(entries[0]);
+  });
+
+  it.each([
+    { auth: { status: "unauthenticated" } },
+    { auth: { status: "unknown" } },
+    { enabled: false },
+    { availability: "unavailable" },
+    { status: "error" },
+  ] satisfies ReadonlyArray<Partial<ServerProvider>>)(
+    "rejects an unusable alternate %j",
+    (overrides) => {
+      expect(
+        getAlternateComposerAccount(
+          selection([account("personal"), account("work", "codex", overrides)]),
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it("does not cross providers or expose a shortcut for other drivers", () => {
+    expect(
+      getAlternateComposerAccount(selection([account("codex"), account("claude", "claudeAgent")])),
+    ).toBeNull();
+    expect(
+      getAlternateComposerAccount(selection([account("pi_one", "pi"), account("pi_two", "pi")])),
+    ).toBeNull();
+  });
+
+  it("requires the exact selected model to be available on the alternate", () => {
+    const entries = [account("personal"), account("work")];
+    const input = selection(entries);
+    for (const models of [
+      [],
+      [{ slug: "different-model" }],
+      [{ slug: MODEL, isUnavailable: true }],
+    ]) {
+      expect(
+        getAlternateComposerAccount({
+          ...input,
+          modelOptionsByInstance: new Map([[entries[1]!.instanceId, models]]),
+        }),
+      ).toBeNull();
+    }
+  });
+
+  it("respects started-thread model change restrictions", () => {
+    const entries = [account("personal"), account("work")];
+    expect(
+      getAlternateComposerAccount({
+        ...selection(entries),
+        getModelDisabledReason: (instanceId, model) => {
+          expect(instanceId).toBe(entries[1]!.instanceId);
+          expect(model).toBe(MODEL);
+          return "Start a new thread";
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it("leaves multiple eligible accounts to the picker", () => {
+    expect(
+      getAlternateComposerAccount(selection([account("one"), account("two"), account("three")])),
+    ).toBeNull();
+    expect(getAlternateComposerAccount(selection([account("one")]))).toBeNull();
+  });
+});
 
 function selectDescriptor(
   id: string,

@@ -1,3 +1,4 @@
+// Upstream protocol ref: 687a119f0fcaace47e1f1abcc77cec6c813fd6da
 import * as CodexSchema from "./schema.gen.ts";
 
 export const CLIENT_REQUEST_METHODS = {

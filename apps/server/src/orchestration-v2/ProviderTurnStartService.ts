@@ -373,7 +373,16 @@ export const layer: Layer.Layer<
         };
         const eventPayloads = [
           { type: "turn-item.updated", payload: item },
-          { type: "run.updated", payload: { ...run, status, ...started, completedAt: now } },
+          {
+            type: "run.updated",
+            payload: {
+              ...run,
+              status,
+              ...started,
+              completedAt: now,
+              ...(status === "failed" ? { providerStartRejected: true } : {}),
+            },
+          },
           {
             type: "run-attempt.updated",
             payload: { ...attempt, status, ...started, completedAt: now },

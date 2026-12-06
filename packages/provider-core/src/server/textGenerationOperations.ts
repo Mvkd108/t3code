@@ -9,6 +9,7 @@ import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
+  buildLayoutSuggestionPrompt,
   buildPrContentPrompt,
   buildReviewGuidePrompt,
   buildThreadTitlePrompt,
@@ -171,6 +172,17 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     };
   });
 
+  const generateLayoutSuggestion: NonNullable<ProviderTextGeneration["generateLayoutSuggestion"]> =
+    Effect.fn(`${name}.generateLayoutSuggestion`)(function* (input) {
+      const generated = yield* run({
+        operation: "generateLayoutSuggestion",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        ...buildLayoutSuggestionPrompt({ factsJson: input.factsJson, blocks: input.blocks }),
+      });
+      return { blocks: generated.blocks.slice(0, 32) };
+    });
+
   const generateTranscriptionPostProcessing: ProviderTextGeneration["generateTranscriptionPostProcessing"] =
     Effect.fn(`${name}.generateTranscriptionPostProcessing`)(function* (input) {
       return yield* run({
@@ -199,6 +211,7 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generatePrContent,
     generateBranchName,
     generateThreadTitle,
+    generateLayoutSuggestion,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
   } satisfies ProviderTextGeneration;
