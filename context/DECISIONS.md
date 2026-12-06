@@ -1,5 +1,21 @@
 # Decisions
 
+## 2026-12-06 — Living map: Terminal home and Deck triage, named by chat and part
+
+The owner reviewed four clickable directions (design canvas
+https://claude.ai/artifact/6M72uQhg9ZLT6NXKm4HiiU) and chose two: **Terminal**,
+a dense home screen across all projects, and **Deck**, a one-card-at-a-time
+triage of everything that needs the operator, opened from Terminal's "Needs
+you". Gravity and Relay are dropped. The operator is non-technical, so work is
+named project → chat (the plan's objective) → part (the step's objective, one
+per agent); branch names stay visible but secondary. Agents are drawn as small
+characters whose mood follows state. "Needs you" comes from server attention,
+never from run state; a completed run without current passing evidence reads
+"finished, not checked yet", and only acceptance shows "done". Panels with no
+real data source (token rate, lane heat, pass-rate bars) are left out rather
+than faked. Built as its own route beside `/workspace`; plan approval and
+acceptance deep-link to the existing hand-built surfaces.
+
 ## 2026-10-12 — UI guidance refines the existing component system
 
 Use official shadcn guidance with the existing Base UI components, theme tokens

@@ -1,6 +1,7 @@
 import {
   Diamond,
   LayoutDashboard,
+  Radar,
   ArrowLeftIcon,
   ArrowRightIcon,
   ChartNoAxesColumnIcon,
@@ -272,6 +273,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         </SidebarMenuItem>
       ) : (
         <>
+          <SidebarUtilityItem
+            icon={<Radar />}
+            label="Living map"
+            onClick={() => {
+              closeMobileSidebar();
+              void navigate({ to: "/living-map", search: { view: "terminal" } });
+            }}
+          />
           <SidebarUtilityItem
             icon={<LayoutDashboard />}
             label="Review Workspace"

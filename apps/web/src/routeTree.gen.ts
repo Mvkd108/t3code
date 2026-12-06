@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as WorkspaceRouteImport } from './routes/workspace'
 import { Route as WelcomeRouteImport } from './routes/welcome'
 import { Route as PairRouteImport } from './routes/pair'
+import { Route as LivingMapRouteImport } from './routes/living-map'
 import { Route as GuestRouteImport } from './routes/guest'
 import { Route as ConnectAgentRouteImport } from './routes/connect-agent'
 import { Route as ConnectRouteImport } from './routes/connect'
@@ -67,6 +68,11 @@ const WelcomeRoute = WelcomeRouteImport.update({
 const PairRoute = PairRouteImport.update({
   id: '/pair',
   path: '/pair',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LivingMapRoute = LivingMapRouteImport.update({
+  id: '/living-map',
+  path: '/living-map',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GuestRoute = GuestRouteImport.update({
@@ -286,6 +292,7 @@ export interface FileRoutesByFullPath {
   '/connect': typeof ConnectRoute
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
+  '/living-map': typeof LivingMapRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/workspace': typeof WorkspaceRoute
@@ -330,6 +337,7 @@ export interface FileRoutesByTo {
   '/connect': typeof ConnectRoute
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
+  '/living-map': typeof LivingMapRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/workspace': typeof WorkspaceRoute
@@ -377,6 +385,7 @@ export interface FileRoutesById {
   '/connect': typeof ConnectRoute
   '/connect-agent': typeof ConnectAgentRoute
   '/guest': typeof GuestRoute
+  '/living-map': typeof LivingMapRoute
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/workspace': typeof WorkspaceRoute
@@ -425,6 +434,7 @@ export interface FileRouteTypes {
     | '/connect'
     | '/connect-agent'
     | '/guest'
+    | '/living-map'
     | '/pair'
     | '/welcome'
     | '/workspace'
@@ -469,6 +479,7 @@ export interface FileRouteTypes {
     | '/connect'
     | '/connect-agent'
     | '/guest'
+    | '/living-map'
     | '/pair'
     | '/welcome'
     | '/workspace'
@@ -515,6 +526,7 @@ export interface FileRouteTypes {
     | '/connect'
     | '/connect-agent'
     | '/guest'
+    | '/living-map'
     | '/pair'
     | '/welcome'
     | '/workspace'
@@ -562,6 +574,7 @@ export interface RootRouteChildren {
   ConnectRoute: typeof ConnectRoute
   ConnectAgentRoute: typeof ConnectAgentRoute
   GuestRoute: typeof GuestRoute
+  LivingMapRoute: typeof LivingMapRoute
   PairRoute: typeof PairRoute
   WelcomeRoute: typeof WelcomeRoute
   WorkspaceRoute: typeof WorkspaceRoute
@@ -590,6 +603,13 @@ declare module '@tanstack/react-router' {
       path: '/pair'
       fullPath: '/pair'
       preLoaderRoute: typeof PairRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/living-map': {
+      id: '/living-map'
+      path: '/living-map'
+      fullPath: '/living-map'
+      preLoaderRoute: typeof LivingMapRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/guest': {
@@ -974,6 +994,7 @@ const rootRouteChildren: RootRouteChildren = {
   ConnectRoute: ConnectRoute,
   ConnectAgentRoute: ConnectAgentRoute,
   GuestRoute: GuestRoute,
+  LivingMapRoute: LivingMapRoute,
   PairRoute: PairRoute,
   WelcomeRoute: WelcomeRoute,
   WorkspaceRoute: WorkspaceRoute,

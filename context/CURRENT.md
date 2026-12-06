@@ -2,6 +2,27 @@
 
 Last updated: 2026-12-06
 
+## December 6 — Living map slice 1: Terminal and Deck (uncommitted)
+
+New route `/living-map` (`?view=terminal|deck`), reached from a "Living map"
+sidebar item; code in `apps/web/src/features/living-map/`. It reads real
+product data only: `sessionActivity` and `projects` polled every 4 s while the
+page is visible, plans loaded once per id, a run's events fetched for the
+selected lane or the top Deck card. Work is named chat (plan objective) → part
+(step objective); "needs you" comes from server attention; a completed,
+unaccepted run reads "finished · waiting for your review", never done. The
+Deck answers single-question choices and permission requests inline; plan
+approval, acceptance and everything else deep-link to `/workspace`.
+Verified: model unit test (5 pass), web typecheck clean, lint and format clean
+on the changed files, web build passes. Seen in a browser at 1440 and 1000 px
+with intercepted sample data against a throwaway server (no page errors).
+Polling measured at 5 `session-activity` calls in 20 s; the project list is
+fetched only when a new project appears. Clicking a Deck option sent
+`{requestId, answers:[{questionId: <native question id>, answer: <option value>}]}`
+(intercepted, not delivered to a provider). Empty states rendered against the
+real endpoints. Not seen with real runs, not rebuilt into the desktop app,
+not committed.
+
 ## December 6 — committed, lint-clean, one folder
 
 The successor is on upstream T3 Code v0.1.10 (applied Nov 18, recorded now).

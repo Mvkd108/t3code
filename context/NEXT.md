@@ -3,8 +3,11 @@
 ## Living map UI — December 6
 
 1. Confirm the consolidated folder's desktop app launches and renders.
-2. Prototype the Living map direction, then build it as a custom layer and
-   theme over T3 screens. Use Impeccable, Taste and Emil's motion skills.
+2. Living map: prototype done; owner chose Terminal (home) and Deck (triage).
+   See DECISIONS 2026-12-06. Slice 1 is a read-only Terminal and a Deck that
+   answers questions and permissions inline, on real `sessionActivity` data.
+   Later: orchestrator-written part titles (server), plan-usage limits,
+   branch per lane, event feed from run events.
 3. Prove Claude and Antigravity live through the product path.
 4. Port the diff-grid logo from GitHub `main` of `Mvkd108/review-workspace`
    (`apps/web/src/brand/mark.ts`, `BrandMark.tsx`, `public/favicon.svg`).
