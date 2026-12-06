@@ -90,5 +90,5 @@ launches and renders, then start the Living map prototype.
   (`apps/web/src/brand/mark.ts`, `BrandMark.tsx`, `public/favicon.svg`). Port it
   into the fork as part of the Living map work.
 - Pending: rename this folder to `review-workspace` with
-  `C:SERSMADHAPROJECTSNSOLIDATE-REVIEW-WORKSPACE.PS1` after closing Claude Code and the
+  `C:\Users\madha\projects\consolidate-review-workspace.ps1` after closing Claude Code and the
   app; then re-add the project folder in the app.
