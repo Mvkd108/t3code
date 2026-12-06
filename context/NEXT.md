@@ -9,6 +9,50 @@
 4. Port the diff-grid logo from GitHub `main` of `Mvkd108/review-workspace`
    (`apps/web/src/brand/mark.ts`, `BrandMark.tsx`, `public/favicon.svg`).
 
+## Agent handoffs — December 6
+
+Design: `docs/adr/0002-context-handoffs-between-agents.md`. Agents hand over
+artifacts (project memory, frozen brief, shared board, Git evidence), never
+retellings or transcripts. Built already: typed plans frozen and fingerprinted
+at approval, role-based frameworks with any model per role, routed questions,
+reviewer handoff budget, Git and checks as the only proof, per-run usage
+ledger. To build, in order:
+
+1. **Verbatim intent in the brief.** The approved plan stores the operator's
+   request word for word and acceptance criteria as runnable checks; every
+   dispatched prompt includes both unchanged.
+   Done when: a test shows the implementer's and reviewer's prompts contain
+   the operator's exact request and the plan's checks, and editing the plan
+   after approval changes its fingerprint.
+2. **Stable prompt order.** Project memory, brief, slice, board delta, then the
+   message, in that order for every role and provider.
+   Done when: a test pins the order, and two consecutive turns of one run show
+   provider-reported cached input tokens in the usage ledger.
+3. **Shared board.** Append-only entries (decision, claim, blocker, question,
+   result) per run, stored in the product store; agents receive only entries
+   newer than their last read; transcripts are rejected.
+   Done when: a two-agent run shows each agent's prompt holds only unseen
+   entries, and a question entry reaches the operator when its parent cannot
+   answer.
+4. **Budgeted handoffs by reference.** Every handoff has a size budget; content
+   over budget becomes a reference (commit, path), never truncated text.
+   Done when: a handoff with a large diff passes commit and file list instead
+   of the patch, and nothing is cut mid-patch.
+5. **Cross-provider sub-agents.** A worker can request a child on another
+   provider; the request goes through the same approval, lease and question
+   rules, and the child receives brief, slice, relevant board entries and
+   references, never the parent's conversation.
+   Done when: an Opus worker's Codex child completes a slice in its own
+   worktree, its result is verified from Git, and the parent never reads the
+   child's transcript.
+6. **Measure it.** Record per-hop input, cached and output tokens.
+   Done when: one five-task comparison of artifact handoffs against
+   full-transcript handoffs is in the usage ledger. Claim savings only from
+   that data.
+7. **Show it in the Living map.** The run view shows the brief, the board and
+   every agent's activity in one conversation, while each agent's context stays
+   limited to its job.
+
 ## Provider memory — December 6
 
 Each provider keeps its own memory, keyed by the project folder and by the
