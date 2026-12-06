@@ -6,6 +6,42 @@
 2. Prototype the Living map direction, then build it as a custom layer and
    theme over T3 screens. Use Impeccable, Taste and Emil's motion skills.
 3. Prove Claude and Antigravity live through the product path.
+4. Port the diff-grid logo from GitHub `main` of `Mvkd108/review-workspace`
+   (`apps/web/src/brand/mark.ts`, `BrandMark.tsx`, `public/favicon.svg`).
+
+## Provider memory — December 6
+
+Each provider keeps its own memory, keyed by the project folder and by the
+account's home. The app routes an agent into the real project folder with the
+provider's own home, so that memory applies. Two additions:
+
+1. **One shared memory file per project.** `AGENTS.md` holds what every agent
+   must know; `CLAUDE.md` contains `@AGENTS.md`, and `GEMINI.md` points to it.
+   When a project is added, offer to create the missing files without
+   overwriting existing ones. This is also how memory crosses accounts: a
+   second Claude or Codex account has its own home, and for a custom Claude
+   home the adapter loads only project and local settings (no user
+   `CLAUDE.md`).
+   Done when: adding a folder offers the three files, and a Claude, a Codex and
+   an Antigravity thread in that folder each quote a fact from `AGENTS.md`.
+2. **Memory view in the Living map.** Per project, read-only: which providers
+   have memory for this folder and where it lives:
+   - Claude: `~/.claude/projects/<path slug>/memory/` and transcripts, plus
+     `CLAUDE.md` files.
+   - Codex: `AGENTS.md`, `~/.codex/AGENTS.md`, `~/.codex/memories` (global, not
+     per folder), sessions whose `cwd` is the folder.
+   - Antigravity: `GEMINI.md`, `~/.gemini/antigravity/knowledge`.
+     Per account home, not just the default one. Never edit provider memory
+     from the app; link to the file instead.
+     Done when: the view lists real entries for this repository for each
+     provider that has them, and says "none" honestly otherwise.
+
+Verified 2026-12-06: Claude's per-folder auto-memory (`MEMORY.md`) loads when
+Claude runs through the app (`thread start`, default home). A codeword planted
+only in memory was answered with zero tool calls, by plain `claude -p` and by
+the app; both transcripts landed in the same per-folder directory
+(`entrypoint` `sdk-cli` and `t3-code`). Not yet tested: a custom Claude home,
+Codex memories and Antigravity knowledge.
 
 ## UI polish — October 30
 
