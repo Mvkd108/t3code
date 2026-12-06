@@ -1576,6 +1576,35 @@ export const productHttpApiLayer = HttpApiBuilder.group(
             .cancelPipeline(args.params.planId, now)
             .pipe(Effect.catch((error) => failScheduler(error)));
         }),
+      )
+      .handle(
+        "getProjectBrief",
+        Effect.fn("product.getProjectBrief")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          return yield* store
+            .loadProjectBrief(args.params.projectId)
+            .pipe(Effect.catch((cause) => failInternal("product.getProjectBrief", cause)));
+        }),
+      )
+      .handle(
+        "saveProjectBrief",
+        Effect.fn("product.saveProjectBrief")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          const now = yield* nowIso;
+          const trimmed = args.payload.content.trim();
+          yield* store
+            .saveProjectBrief({
+              projectId: args.params.projectId,
+              content: trimmed,
+              updatedAt: now,
+            })
+            .pipe(Effect.catch((cause) => failInternal("product.saveProjectBrief", cause)));
+          return yield* store
+            .loadProjectBrief(args.params.projectId)
+            .pipe(Effect.catch((cause) => failInternal("product.saveProjectBrief", cause)));
+        }),
       );
   }),
 );

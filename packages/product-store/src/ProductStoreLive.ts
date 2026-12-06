@@ -35,6 +35,7 @@ import { runProductStoreMigrations } from "./migrations.ts";
 import { Platform as HostProcessPlatform } from "@t3tools/shared/HostProcess";
 import { hostWorktreeIdentity } from "./worktreeIdentity.ts";
 import {
+  PROJECT_BRIEF_MAX_CHARS,
   ProductStore,
   type ApprovalError,
   type BrowserCheckEvidenceRow,
@@ -42,6 +43,7 @@ import {
   type DispatchRecord,
   type ProductRunRecord,
   type ProductStoreShape,
+  type ProjectBriefRecord,
   type RouteRecordRow,
 } from "./ProductStore.ts";
 import { ProductStoreDecodeError, ProductStoreError } from "./errors.ts";
@@ -973,6 +975,19 @@ const makeProductStore = Effect.gen(function* () {
           FROM review_plans ORDER BY created_at DESC LIMIT 20`,
   });
 
+  const listPlanSummariesByProject = SqlSchema.findAll({
+    Request: Schema.Struct({ projectId: Schema.String }),
+    Result: PlanSummaryRow,
+    execute: ({ projectId }) =>
+      sql`SELECT plan_id AS "planId", objective, approval_state AS "approvalState"
+          FROM review_plans
+          WHERE EXISTS (
+            SELECT 1 FROM json_each(plan_json, '$.steps')
+            WHERE json_extract(value, '$.target.projectId') = ${projectId}
+          )
+          ORDER BY created_at DESC LIMIT 20`,
+  });
+
   const listPlanIds = SqlSchema.findAll({
     Request: Schema.Void,
     Result: Schema.Struct({ planId: Schema.String }),
@@ -985,6 +1000,58 @@ const makeProductStore = Effect.gen(function* () {
     execute: () =>
       sql`SELECT run_id AS "runId", step_id AS "stepId", state, provider_model_id AS "providerModelId"
           FROM review_runs ORDER BY created_at DESC LIMIT 20`,
+  });
+
+  const listRunSummariesByProject = SqlSchema.findAll({
+    Request: Schema.Struct({ projectId: Schema.String }),
+    Result: RunSummaryRow,
+    execute: ({ projectId }) =>
+      sql`SELECT run_id AS "runId", step_id AS "stepId", state, provider_model_id AS "providerModelId"
+          FROM review_runs
+          WHERE project_id = ${projectId}
+          ORDER BY created_at DESC LIMIT 20`,
+  });
+
+  const listRejectedAcceptancesByProject = SqlSchema.findAll({
+    Request: Schema.Struct({ projectId: Schema.String }),
+    Result: Schema.Struct({
+      runId: Schema.String,
+      stepId: Schema.String,
+      acceptanceJson: Schema.fromJsonString(Schema.Unknown),
+    }),
+    execute: ({ projectId }) =>
+      sql`SELECT a.run_id AS "runId", a.step_id AS "stepId", a.acceptance_json AS "acceptanceJson"
+          FROM review_acceptances a
+          INNER JOIN review_runs r
+            ON r.run_id = a.run_id AND (a.step_id = '' OR r.step_id = a.step_id)
+          WHERE r.project_id = ${projectId}
+            AND json_extract(a.acceptance_json, '$.accepted') = 0
+          ORDER BY a.decided_at DESC LIMIT 5`,
+  });
+
+  const listRecentEvidenceByProject = SqlSchema.findAll({
+    Request: Schema.Struct({ projectId: Schema.String }),
+    Result: Schema.Struct({
+      runId: Schema.String,
+      evidenceJson: Schema.fromJsonString(Schema.Unknown),
+    }),
+    execute: ({ projectId }) =>
+      sql`SELECT e.run_id AS "runId", e.evidence_json AS "evidenceJson"
+          FROM review_evidence e
+          WHERE json_extract(e.evidence_json, '$.projectId') = ${projectId}
+          ORDER BY e.captured_at DESC, e.rowid DESC LIMIT 25`,
+  });
+
+  const findProjectBrief = SqlSchema.findOneOption({
+    Request: Schema.Struct({ projectId: Schema.String }),
+    Result: Schema.Struct({
+      projectId: Schema.String,
+      content: Schema.String,
+      updatedAt: Schema.String,
+    }),
+    execute: ({ projectId }) =>
+      sql`SELECT project_id AS "projectId", content, updated_at AS "updatedAt"
+          FROM review_project_briefs WHERE project_id = ${projectId}`,
   });
 
   const saveApprovalAtomic: ProductStoreShape["saveApprovalAtomic"] = (planId, approval, now) =>
@@ -1476,8 +1543,11 @@ const makeProductStore = Effect.gen(function* () {
         ),
         Effect.mapError(toStoreError("ProductStore.listCoordinatorMessages")),
       ),
-    listPlanSummaries: () =>
-      listPlanSummaries(undefined).pipe(
+    listPlanSummaries: (projectId) =>
+      (projectId !== undefined
+        ? listPlanSummariesByProject({ projectId })
+        : listPlanSummaries(undefined)
+      ).pipe(
         Effect.map((rows) =>
           rows.map((row) => `${row.planId} (${row.approvalState}): ${row.objective}`),
         ),
@@ -1514,8 +1584,11 @@ const makeProductStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map((row) => row.definitionJson as FrameworkDefinition)),
         Effect.mapError(toStoreError("ProductStore.listFrameworkVersions")),
       ),
-    listRunSummaries: () =>
-      listRunSummaries(undefined).pipe(
+    listRunSummaries: (projectId) =>
+      (projectId !== undefined
+        ? listRunSummariesByProject({ projectId })
+        : listRunSummaries(undefined)
+      ).pipe(
         Effect.map((rows) =>
           rows.map(
             (row) => `${row.runId}/${row.stepId} [${row.state}] model ${row.providerModelId}`,
@@ -1523,6 +1596,71 @@ const makeProductStore = Effect.gen(function* () {
         ),
         Effect.mapError(toStoreError("ProductStore.listRunSummaries")),
       ),
+    listProjectFeedbackSummaries: Effect.fn("ProductStore.listProjectFeedbackSummaries")(
+      function* (projectId) {
+        const rejections = yield* listRejectedAcceptancesByProject({ projectId });
+        const evidenceRows = yield* listRecentEvidenceByProject({ projectId });
+        const lines: string[] = [];
+        for (const row of rejections) {
+          const acceptance = row.acceptanceJson as HumanAcceptance;
+          const note = acceptance.note?.trim();
+          const target = row.stepId ? `${row.runId}/${row.stepId}` : row.runId;
+          const clipped = note && note.length > 240 ? `${note.slice(0, 240)}...` : note;
+          lines.push(`Rejected ${target}: ${clipped ?? "no note recorded"}`);
+        }
+        const seenSteps = new Set<string>();
+        let findingCount = 0;
+        for (const row of evidenceRows) {
+          if (findingCount >= 5) break;
+          const evidence = row.evidenceJson as VerificationEvidence;
+          const stepKey = `${row.runId}::${evidence.stepId ?? ""}`;
+          if (seenSteps.has(stepKey)) continue;
+          seenSteps.add(stepKey);
+          for (const finding of evidence.reviewFindings ?? []) {
+            if (findingCount >= 5) break;
+            if (finding.severity !== "blocking") continue;
+            const target = evidence.stepId ? `${row.runId}/${evidence.stepId}` : row.runId;
+            const location = finding.path ? ` (${finding.path})` : "";
+            const summary =
+              finding.summary.length > 240
+                ? `${finding.summary.slice(0, 240)}...`
+                : finding.summary;
+            lines.push(`Blocking finding on ${target}${location}: ${summary}`);
+            findingCount += 1;
+          }
+        }
+        return lines;
+      },
+      Effect.mapError(toStoreError("ProductStore.listProjectFeedbackSummaries")),
+    ),
+    loadProjectBrief: (projectId) =>
+      findProjectBrief({ projectId }).pipe(
+        Effect.map((row) => Option.map(row, (value): ProjectBriefRecord => value)),
+        Effect.mapError(toStoreError("ProductStore.loadProjectBrief")),
+      ),
+    saveProjectBrief: Effect.fn("ProductStore.saveProjectBrief")(
+      function* (record) {
+        const trimmed = record.content.trim();
+        if (trimmed.length > PROJECT_BRIEF_MAX_CHARS) {
+          return yield* new ProductStoreError({
+            operation: "ProductStore.saveProjectBrief",
+            cause: `project brief exceeds ${PROJECT_BRIEF_MAX_CHARS} characters`,
+          });
+        }
+        if (trimmed.length === 0) {
+          yield* sql`DELETE FROM review_project_briefs WHERE project_id = ${record.projectId}`;
+          return;
+        }
+        yield* sql`
+          INSERT INTO review_project_briefs (project_id, content, updated_at)
+          VALUES (${record.projectId}, ${trimmed}, ${record.updatedAt})
+          ON CONFLICT (project_id) DO UPDATE SET
+            content = excluded.content,
+            updated_at = excluded.updated_at
+        `;
+      },
+      Effect.mapError(toStoreError("ProductStore.saveProjectBrief")),
+    ),
     saveArchivedWorktree: (worktreePath, projectId, archivedAt, archivedBy) =>
       sql`
         INSERT INTO review_archived_worktrees (worktree_path, project_id, archived_at, archived_by)

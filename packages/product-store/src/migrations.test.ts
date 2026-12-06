@@ -41,6 +41,7 @@ const EXPECTED_MIGRATIONS = [
   "AddPhysicalLeaseIdentity",
   "CreateReviewAffordabilityRecords",
   "AddRunMeasurementMetadata",
+  "CreateReviewProjectBriefs",
 ];
 
 function tempDbPath(prefix: string): string {

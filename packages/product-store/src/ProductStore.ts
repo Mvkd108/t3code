@@ -139,6 +139,14 @@ export interface BrowserCheckEvidenceRow {
   readonly capturedAt: string;
 }
 
+export const PROJECT_BRIEF_MAX_CHARS = 2_000;
+
+export interface ProjectBriefRecord {
+  readonly projectId: string;
+  readonly content: string;
+  readonly updatedAt: string;
+}
+
 export interface ProductStoreShape {
   readonly recordRunIntent: (
     dispatch: DispatchRecord,
@@ -303,11 +311,26 @@ export interface ProductStoreShape {
     conversationId: string,
   ) => Effect.Effect<ReadonlyArray<CoordinatorMessage>, ProductStoreFailure>;
   /** Bounded previous-plan summaries for the coordinator context. */
-  readonly listPlanSummaries: () => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
+  readonly listPlanSummaries: (
+    projectId?: string,
+  ) => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
   /** All persisted plan ids, for the pipeline scheduler's background scan. */
   readonly listPlanIds: () => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
   /** Bounded previous-run summaries for the coordinator context. */
-  readonly listRunSummaries: () => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
+  readonly listRunSummaries: (
+    projectId?: string,
+  ) => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
+  /** Bounded project-scoped rejection notes and unresolved blocking findings. */
+  readonly listProjectFeedbackSummaries: (
+    projectId: string,
+  ) => Effect.Effect<ReadonlyArray<string>, ProductStoreFailure>;
+  /** Inspectable, bounded per-project operator brief for the coordinator context. */
+  readonly loadProjectBrief: (
+    projectId: string,
+  ) => Effect.Effect<Option.Option<ProjectBriefRecord>, ProductStoreFailure>;
+  readonly saveProjectBrief: (
+    record: ProjectBriefRecord,
+  ) => Effect.Effect<void, ProductStoreFailure>;
 
   /** Record that an operator archived a worktree (never deletes or cleans it). */
   readonly saveArchivedWorktree: (

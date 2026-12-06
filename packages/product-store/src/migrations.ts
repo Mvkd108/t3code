@@ -421,6 +421,16 @@ export const runProductStoreMigrations = Effect.fn(function* () {
       yield* sql`ALTER TABLE review_runs ADD COLUMN reasoning_effort TEXT`;
       yield* sql`ALTER TABLE review_runs ADD COLUMN baseline_clean INTEGER`;
     }),
+    "19_CreateReviewProjectBriefs": Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS review_project_briefs (
+          project_id TEXT PRIMARY KEY,
+          content TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `;
+    }),
   };
 
   yield* Migrator.make({})({

@@ -2,6 +2,7 @@
 // @effect-diagnostics effectFnOpportunity:warning
 
 // @effect-diagnostics nodeBuiltinImport:off
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -52,13 +53,25 @@ const makeCoordinatorContextSupplier = Effect.gen(function* () {
         checkId: check.checkId,
         required: check.required,
       }));
-      const plans = yield* store.listPlanSummaries().pipe(
+      const plans = yield* store.listPlanSummaries(input.projectId).pipe(
         Effect.mapError((cause): CoordinatorError => ({
           kind: "context-failed",
           detail: cause.message,
         })),
       );
-      const runs = yield* store.listRunSummaries().pipe(
+      const runs = yield* store.listRunSummaries(input.projectId).pipe(
+        Effect.mapError((cause): CoordinatorError => ({
+          kind: "context-failed",
+          detail: cause.message,
+        })),
+      );
+      const feedbackSummaries = yield* store.listProjectFeedbackSummaries(input.projectId).pipe(
+        Effect.mapError((cause): CoordinatorError => ({
+          kind: "context-failed",
+          detail: cause.message,
+        })),
+      );
+      const brief = yield* store.loadProjectBrief(input.projectId).pipe(
         Effect.mapError((cause): CoordinatorError => ({
           kind: "context-failed",
           detail: cause.message,
@@ -83,14 +96,17 @@ const makeCoordinatorContextSupplier = Effect.gen(function* () {
         })
         .join("\n");
 
+      const now = yield* Effect.map(DateTime.now, DateTime.formatIso);
       const context: CoordinatorContext = {
         project: { id: project.value.projectId, workspaceRoot },
         gitStatus: `HEAD: ${head}\n${gitStatus}`,
         checkDefinitions: checkLines,
         planSummaries: plans,
         runSummaries: runs,
+        feedbackSummaries,
+        ...(Option.isSome(brief) ? { projectBrief: brief.value.content } : {}),
         catalogueSummary,
-        now: input.objective,
+        now,
       };
       return context;
     }),

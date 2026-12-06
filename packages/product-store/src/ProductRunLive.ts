@@ -536,18 +536,29 @@ const makeProductRun = Effect.gen(function* () {
         detail: `the prompter step ${promptStep.id} produced no durable output`,
       } as const);
     }
-    const bounded = output.slice(0, MAX_HANDOFF_CHARS);
+    const truncated = output.length > MAX_HANDOFF_CHARS;
+    let bounded = output;
+    let omittedChars = 0;
+    if (truncated) {
+      const rawSlice = output.slice(0, MAX_HANDOFF_CHARS);
+      const lastNewline = rawSlice.lastIndexOf("\n");
+      const cutIndex = lastNewline >= Math.floor(MAX_HANDOFF_CHARS * 0.5) ? lastNewline : MAX_HANDOFF_CHARS;
+      bounded = output.slice(0, cutIndex);
+      omittedChars = output.length - bounded.length;
+    }
     const hash = hashText(output).slice(0, 16);
-    // The prompter already received this objective. Repeat it only when the
-    // text actually sent does not contain it. Character count, not token savings.
     const objectiveAlreadyIncluded = step.objective.length > 0 && bounded.includes(step.objective);
+    const truncationNote = truncated
+      ? `truncated: ${omittedChars} chars omitted beyond ${MAX_HANDOFF_CHARS}`
+      : "complete";
     const header = objectiveAlreadyIncluded
-      ? `Prompt handoff (sha256:${hash}, ${output.length} chars; approved task already in the handoff, ${step.objective.length} duplicate chars omitted).`
-      : `Prompt handoff (sha256:${hash}, ${output.length} chars; omitted beyond ${MAX_HANDOFF_CHARS}).`;
+      ? `Prompt handoff (sha256:${hash}, ${output.length} chars; ${truncationNote}; approved task already in the handoff, ${step.objective.length} duplicate chars omitted).`
+      : `Prompt handoff (sha256:${hash}, ${output.length} chars; ${truncationNote}).`;
     return [
       header,
       "",
       bounded,
+      ...(truncated ? ["", `[TRUNCATED: ${omittedChars} chars omitted beyond ${MAX_HANDOFF_CHARS}]`] : []),
       ...(objectiveAlreadyIncluded ? [] : ["", "---", `Task objective: ${step.objective}`]),
     ].join("\n");
   });

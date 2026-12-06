@@ -6,6 +6,17 @@ import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { EnvironmentAuthenticatedAuth, EnvironmentScopeRequiredError } from "@t3tools/contracts";
 import { AffordabilityMeasurementSchema } from "@review-workspace-next/product-domain";
+import { PROJECT_BRIEF_MAX_CHARS } from "./ProductStore.ts";
+
+export const ProjectBriefWire = Schema.Struct({
+  projectId: Schema.String,
+  content: Schema.String,
+  updatedAt: Schema.String,
+});
+
+export const SaveProjectBriefRequestWire = Schema.Struct({
+  content: Schema.String.check(Schema.isMaxLength(PROJECT_BRIEF_MAX_CHARS)),
+});
 
 const measurementFields = AffordabilityMeasurementSchema.fields;
 export const ManualAffordabilityRequestWire = Schema.Struct({
@@ -1570,6 +1581,21 @@ export class ProductProductHttpApi extends HttpApiGroup.make("product")
     HttpApiEndpoint.post("cancelPipeline", "/api/product/plans/:planId/cancel", {
       params: Schema.Struct({ planId: Schema.String }),
       success: PipelineStatusWire,
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("getProjectBrief", "/api/product/projects/:projectId/brief", {
+      params: Schema.Struct({ projectId: Schema.String }),
+      success: Schema.Option(ProjectBriefWire),
+      error: ProductHttpErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.put("saveProjectBrief", "/api/product/projects/:projectId/brief", {
+      params: Schema.Struct({ projectId: Schema.String }),
+      payload: SaveProjectBriefRequestWire,
+      success: Schema.Option(ProjectBriefWire),
       error: ProductHttpErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}

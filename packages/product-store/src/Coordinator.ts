@@ -30,6 +30,8 @@ export interface CoordinatorContext {
   }>;
   readonly planSummaries: ReadonlyArray<string>;
   readonly runSummaries: ReadonlyArray<string>;
+  readonly feedbackSummaries?: ReadonlyArray<string> | undefined;
+  readonly projectBrief?: string | undefined;
   readonly catalogueSummary: string;
   readonly now: string;
 }
