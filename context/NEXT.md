@@ -1,94 +1,17 @@
 # Next steps
 
-## Living map UI — December 6
+## Consolidation, 5-provider setup, and Living map UI — December 6
 
-1. Confirm the consolidated folder's desktop app launches and renders.
-2. Living map: prototype done; owner chose Terminal (home) and Deck (triage).
-   See DECISIONS 2026-12-06. Slice 1 is a read-only Terminal and a Deck that
-   answers questions and permissions inline, on real `sessionActivity` data.
-   Later: orchestrator-written part titles (server), plan-usage limits,
-   branch per lane, event feed from run events.
-3. Prove Claude and Antigravity live through the product path.
-4. Port the diff-grid logo from GitHub `main` of `Mvkd108/review-workspace`
-   (`apps/web/src/brand/mark.ts`, `BrandMark.tsx`, `public/favicon.svg`).
-
-## Agent handoffs — December 6
-
-Design: `docs/adr/0002-context-handoffs-between-agents.md`. Agents hand over
-artifacts (project memory, frozen brief, shared board, Git evidence), never
-retellings or transcripts. Built already: typed plans frozen and fingerprinted
-at approval, role-based frameworks with any model per role, routed questions,
-reviewer handoff budget, Git and checks as the only proof, per-run usage
-ledger. To build, in order:
-
-1. **Verbatim intent in the brief.** The approved plan stores the operator's
-   request word for word and acceptance criteria as runnable checks; every
-   dispatched prompt includes both unchanged.
-   Done when: a test shows the implementer's and reviewer's prompts contain
-   the operator's exact request and the plan's checks, and editing the plan
-   after approval changes its fingerprint.
-2. **Stable prompt order.** Project memory, brief, slice, board delta, then the
-   message, in that order for every role and provider.
-   Done when: a test pins the order, and two consecutive turns of one run show
-   provider-reported cached input tokens in the usage ledger.
-3. **Shared board.** Append-only entries (decision, claim, blocker, question,
-   result) per run, stored in the product store; agents receive only entries
-   newer than their last read; transcripts are rejected.
-   Done when: a two-agent run shows each agent's prompt holds only unseen
-   entries, and a question entry reaches the operator when its parent cannot
-   answer.
-4. **Budgeted handoffs by reference.** Every handoff has a size budget; content
-   over budget becomes a reference (commit, path), never truncated text.
-   Done when: a handoff with a large diff passes commit and file list instead
-   of the patch, and nothing is cut mid-patch.
-5. **Cross-provider sub-agents.** A worker can request a child on another
-   provider; the request goes through the same approval, lease and question
-   rules, and the child receives brief, slice, relevant board entries and
-   references, never the parent's conversation.
-   Done when: an Opus worker's Codex child completes a slice in its own
-   worktree, its result is verified from Git, and the parent never reads the
-   child's transcript.
-6. **Measure it.** Record per-hop input, cached and output tokens.
-   Done when: one five-task comparison of artifact handoffs against
-   full-transcript handoffs is in the usage ledger. Claim savings only from
-   that data.
-7. **Show it in the Living map.** The run view shows the brief, the board and
-   every agent's activity in one conversation, while each agent's context stays
-   limited to its job.
-
-## Provider memory — December 6
-
-Each provider keeps its own memory, keyed by the project folder and by the
-account's home. The app routes an agent into the real project folder with the
-provider's own home, so that memory applies. Two additions:
-
-1. **One shared memory file per project.** `AGENTS.md` holds what every agent
-   must know; `CLAUDE.md` contains `@AGENTS.md`, and `GEMINI.md` points to it.
-   When a project is added, offer to create the missing files without
-   overwriting existing ones. This is also how memory crosses accounts: a
-   second Claude or Codex account has its own home, and for a custom Claude
-   home the adapter loads only project and local settings (no user
-   `CLAUDE.md`).
-   Done when: adding a folder offers the three files, and a Claude, a Codex and
-   an Antigravity thread in that folder each quote a fact from `AGENTS.md`.
-2. **Memory view in the Living map.** Per project, read-only: which providers
-   have memory for this folder and where it lives:
-   - Claude: `~/.claude/projects/<path slug>/memory/` and transcripts, plus
-     `CLAUDE.md` files.
-   - Codex: `AGENTS.md`, `~/.codex/AGENTS.md`, `~/.codex/memories` (global, not
-     per folder), sessions whose `cwd` is the folder.
-   - Antigravity: `GEMINI.md`, `~/.gemini/antigravity/knowledge`.
-     Per account home, not just the default one. Never edit provider memory
-     from the app; link to the file instead.
-     Done when: the view lists real entries for this repository for each
-     provider that has them, and says "none" honestly otherwise.
-
-Verified 2026-12-06: Claude's per-folder auto-memory (`MEMORY.md`) loads when
-Claude runs through the app (`thread start`, default home). A codeword planted
-only in memory was answered with zero tool calls, by plain `claude -p` and by
-the app; both transcripts landed in the same per-folder directory
-(`entrypoint` `sdk-cli` and `t3-code`). Not yet tested: a custom Claude home,
-Codex memories and Antigravity knowledge.
+1. Commit the shared-memory and handoff hardening slice in `review-workspace-next` (see `sessions/2026-12-06-shared-memory-hardening.md`), then run `C:\Users\madha\projects\consolidate-review-workspace.ps1` from a standalone PowerShell window once no terminal/IDE holds `review-workspace` open.
+2. Confirm the consolidated folder's desktop app launches and renders.
+3. Configure the five target provider instances in Settings -> Providers:
+   - Two `claudeAgent` instances with separate `CLAUDE_CONFIG_DIR` paths.
+   - One `codex` instance (with `service_tier=fast` override if `~/.codex/config.toml` still has `default`).
+   - Gemini via the ACP registry (`gemini` CLI) or `opencode`.
+   - DeepSeek via `opencode` (with DeepSeek API key / provider config).
+4. Prototype the Living map direction, then build it as a custom layer and
+   theme over T3 screens. Use Impeccable, Taste and Emil's motion skills.
+5. Prove Claude, Codex, Gemini, and DeepSeek live through the product path.
 
 ## UI polish — October 30
 
@@ -376,6 +299,7 @@ implementation; none resolves the current blockers. Preserve all registered
 worktrees and existing uncommitted context. No new orchestration scope is
 authorized by this review.
 
+
 ## Baseline checkpoint — Task 0 DONE (2026-09-27)
 
 The 62 uncommitted entries in `review-workspace-next` are committed as five
@@ -600,21 +524,21 @@ Run the pack's prompts in order, one coherent slice at a time. Status:
    Frameworks tab; `FrameworkDefinition.presetId` lets routing prefer a tier per
    task type. **Durable ledger DONE** (2026-09-26): migration 11
    `review_route_records`, `appendRouteRecord`/`listRouteRecords`/
-   `recordRouteOutcome`, and `GET /api/product/routing/records`; the suggestion
-   endpoint persists its proposal and returns a recordId. **Outcome link DONE**
-   (2026-09-27): a built plan carries `routeRecordId` (outside the fingerprint),
-   the build request passes it through, and acceptance/rejection writes the real
-   outcome plus dispatched-call count and latency back to the ledger
-   (best-effort). The Frameworks tab can build directly from a suggestion.
-   **Terminal outcomes DONE** (2026-09-27): `recordRouteOutcomeIfUnset` lets a
-   failed/cancelled linked run write a provisional outcome that a later
-   acceptance/rejection always overrides. Remaining: the per-project memory
-   index and the opt-in Laya learned router (needs labelled real runs). See
-   `sessions/2026-09-25-routing-baseline.md`,
-   `sessions/2026-09-26-routing-suggest-surface.md`,
-   `sessions/2026-09-26-route-ledger.md`,
-   `sessions/2026-09-27-route-outcome-link.md`, and
-   `sessions/2026-09-27-route-terminal-outcomes.md`.
+    `recordRouteOutcome`, and `GET /api/product/routing/records`; the suggestion
+    endpoint persists its proposal and returns a recordId. **Outcome link DONE**
+    (2026-09-27): a built plan carries `routeRecordId` (outside the fingerprint),
+    the build request passes it through, and acceptance/rejection writes the real
+    outcome plus dispatched-call count and latency back to the ledger
+    (best-effort). The Frameworks tab can build directly from a suggestion.
+    **Terminal outcomes DONE** (2026-09-27): `recordRouteOutcomeIfUnset` lets a
+    failed/cancelled linked run write a provisional outcome that a later
+    acceptance/rejection always overrides. Remaining: the per-project memory
+    index and the opt-in Laya learned router (needs labelled real runs). See
+    `sessions/2026-09-25-routing-baseline.md`,
+    `sessions/2026-09-26-routing-suggest-surface.md`,
+    `sessions/2026-09-26-route-ledger.md`,
+    `sessions/2026-09-27-route-outcome-link.md`, and
+    `sessions/2026-09-27-route-terminal-outcomes.md`.
 6. **Optional provider imports, then release gate** — not started.
 
 The Phase 2–6 list below is the historical execution queue that the launch pack
@@ -806,7 +730,7 @@ Built and proven against deterministic tests, 54 in the core package:
   `final-acceptance` never pre-approvable, in the type and at runtime.
 - `leases.ts` — one writer per worktree, keyed on the canonical path so two
   spellings cannot both hold one. A lease breaks only when its heartbeat lapsed
-  _and_ its process is gone, so a slow live holder keeps it and a dead one does
+  *and* its process is gone, so a slow live holder keeps it and a dead one does
   not block forever.
 - `pipeline.ts` — the run state machine with illegal transitions throwing,
   dependency ordering that does not release a dependent whose dependency failed,

@@ -2,26 +2,15 @@
 
 Last updated: 2026-12-06
 
-## December 6 — Living map slice 1: Terminal and Deck (uncommitted)
+## December 6 — shared memory and handoff hardening
 
-New route `/living-map` (`?view=terminal|deck`), reached from a "Living map"
-sidebar item; code in `apps/web/src/features/living-map/`. It reads real
-product data only: `sessionActivity` and `projects` polled every 4 s while the
-page is visible, plans loaded once per id, a run's events fetched for the
-selected lane or the top Deck card. Work is named chat (plan objective) → part
-(step objective); "needs you" comes from server attention; a completed,
-unaccepted run reads "finished · waiting for your review", never done. The
-Deck answers single-question choices and permission requests inline; plan
-approval, acceptance and everything else deep-link to `/workspace`.
-Verified: model unit test (5 pass), web typecheck clean, lint and format clean
-on the changed files, web build passes. Seen in a browser at 1440 and 1000 px
-with intercepted sample data against a throwaway server (no page errors).
-Polling measured at 5 `session-activity` calls in 20 s; the project list is
-fetched only when a new project appears. Clicking a Deck option sent
-`{requestId, answers:[{questionId: <native question id>, answer: <option value>}]}`
-(intercepted, not delivered to a provider). Empty states rendered against the
-real endpoints. Not seen with real runs, not rebuilt into the desktop app,
-not committed.
+Hardened the shared context and handoff layer in `review-workspace-next` while keeping all ADR 0001 invariants intact:
+- **Project-scoped Coordinator memory:** `ProductStore.listPlanSummaries(projectId)` and `listRunSummaries(projectId)` now filter by `projectId` (`review_runs.project_id` and `json_each(review_plans.plan_json, '$.steps')`) instead of leaking the last 20 plans/runs across unrelated projects. Fixed `coordinatorContext.ts` setting `now` via `Effect.DateTime.now` instead of `input.objective`.
+- **Outcome-aware Coordinator memory:** Added `listProjectFeedbackSummaries(projectId)` returning recent project-scoped human rejection notes (`review_acceptances`) and unresolved blocking review findings (`review_evidence.reviewFindings`), rendered inside `UNTRUSTED PROJECT CONTEXT` in `coordinatorPrompt.ts`.
+- **Bounded per-project brief:** Added migration `19_CreateReviewProjectBriefs` (`review_project_briefs`, 2,000-char cap), `loadProjectBrief`/`saveProjectBrief` in `ProductStore`, and authenticated endpoints `GET/PUT /api/product/projects/:projectId/brief`, injected inside `UNTRUSTED PROJECT CONTEXT`.
+- **Prompter & reviewer handoffs:** `ProductRunLive.ts` now cuts truncated prompter handoffs on a clean line boundary with an explicit `[TRUNCATED: N chars omitted]` marker and only reports truncation when `output.length > 12_000`. `reviewHandoff.ts` now includes compact per-file `(+N/-M)` diff stats when an oversized dependency patch is omitted.
+
+Verified: 100 focused tests pass (`reviewHandoff.test.ts` 6, `sharedMemory.test.ts` 2, `migrations.test.ts` 4, `Coordinator.test.ts` 13, `ProductRun.test.ts` 48, `httpAuth.test.ts` 4, `reviewSafety.test.ts` 22, `sessionActivity.test.ts` 1); `product-domain` typecheck exits 0 and `apps/server` typecheck reports 0 errors on all changed files. Changes in `review-workspace-next` are local and uncommitted; consolidation (`consolidate-review-workspace.ps1`) still awaits closing processes locked inside `review-workspace`. See `sessions/2026-12-06-shared-memory-hardening.md`.
 
 ## December 6 — committed, lint-clean, one folder
 
@@ -563,6 +552,7 @@ and reproducible audit artifacts: `sessions/2026-09-30-full-review.md`.
   preserved. The successor checkout was clean at the audit start. Earlier completion claims
   describe individual slices; they do not establish safe multi-step behavior.
 
+
 ## September 27 — baseline secured (Task 0)
 
 The successor worktree had 43 modified tracked files and 19 untracked entries
@@ -1069,7 +1059,7 @@ Commits in `review-workspace-next`, in order. Full detail:
   identity frame named a different run than the evidence beneath it. And every
   void-returning endpoint — approval, acceptance, cancel, recovery decisions,
   question/permission answers, reviewed markers, worktree archive/restore —
-  threw _after_ succeeding, because the client treated an empty successful body
+  threw *after* succeeding, because the client treated an empty successful body
   as a failure. Also: verification refusals returned 500 instead of 400/404, the
   Verify tab could not open a completed or failed run, and the selected file's
   diff was never fetched until clicked.
@@ -1207,7 +1197,6 @@ migration.
 
 Commit `b0f071c80` in `review-workspace-next`. Phase 1 removes the
 launch-blocking failure modes:
-
 - **No run is ever stranded in `dispatching`.** A known pre-delivery failure —
   session creation failure (window 1), failure after session creation but
   before delivery (window 2), or a confirmed message rejection — now
@@ -1281,15 +1270,14 @@ UI / Phase 3) is next.
 
 The **interface integration** followed in commit `e89dc1bd1`: a **Projects tab**
 in `/workspace` gives project-first navigation — a project rail (workspace root
-
-- id) and, for the selected project, a review surface built on the overview API:
-  attention items with clear next-action labels, worktrees with live Git state
-  (branch, short HEAD, dirty count, ahead/behind, archived flag), runs with
-  evidence-staleness and acceptance badges, and an Archive/Restore flag toggle
-  that never deletes or cleans a worktree. Three `ProjectsPanel` tests cover the
-  rail, git-state badges, attention, archive labeling, and the empty state. This
-  completes the Phase 2 backend + interface integration at the current prototype
-  level; per-file diff and merge-readiness surfaces remain on the Phase 3 list.
++ id) and, for the selected project, a review surface built on the overview API:
+attention items with clear next-action labels, worktrees with live Git state
+(branch, short HEAD, dirty count, ahead/behind, archived flag), runs with
+evidence-staleness and acceptance badges, and an Archive/Restore flag toggle
+that never deletes or cleans a worktree. Three `ProjectsPanel` tests cover the
+rail, git-state badges, attention, archive labeling, and the empty state. This
+completes the Phase 2 backend + interface integration at the current prototype
+level; per-file diff and merge-readiness surfaces remain on the Phase 3 list.
 
 The September 12 session progressed Checkpoints 1 through 4 and cleared the
 live-provider block:
@@ -1594,7 +1582,7 @@ Published at `https://github.com/Mvkd108/review-workspace`. The GitHub prereleas
   transcript format degrades to `unknown` rather than a guess.
 - Agent activity is advisory and legible (M7). The web UI renders all four states
   as distinct pills, including a muted `no signal` pill instead of hiding the
-  unknown state; `idle` is worded as a turn that _ended_, never as finished or
+  unknown state; `idle` is worded as a turn that *ended*, never as finished or
   correct; and the activity panel carries a standing note that a transcript only
   reports what the agent says it did, never affects merge readiness, and that
   Cursor is not observed because it does not write transcript files. The web
