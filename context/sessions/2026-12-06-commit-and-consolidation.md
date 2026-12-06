@@ -51,3 +51,44 @@
 
 Open the consolidated `review-workspace` folder, confirm the desktop app
 launches and renders, then start the Living map prototype.
+
+## Results
+
+- Commits on `codex/t3-foundation` (pushed to `Mvkd108/t3code`):
+  `cfbd9ca648` custom work on upstream v0.1.10 (committed with `--no-verify`
+  at the owner's direction, knip only) and `fa69c701f2` merging the September
+  history with an unchanged tree. `codex/adaptive-workspace-v2` also pushed.
+- The old notes repo pushed `codex/t3-continuation-context`,
+  `codex/pre-t3-migration-20260907` and tag `pre-pivot-checkpoint` to
+  `Mvkd108/review-workspace`; its remote `main` was not touched.
+- Verified: lint and format clean on all custom files; 559 tests pass (web
+  unit 144, web browser 20, product-domain 142, product-store 125, harness 7,
+  harness-t3 29, server product 92); no type errors; web and server builds
+  pass; the desktop window opens and the Chats screen renders.
+- Worktrees removed after their trees matched saved refs:
+  `review-workspace-next-adaptive-ui`, `review-workspace-next-upstream-20261009`,
+  `.beta-update-20261118/integration`.
+- Moved to `C:\Users\madha\projects\backups\review-workspace-20261206\`: the Nov
+  18 pre-update app backup, the October app home, UI-check screenshots,
+  September/October proof logs, and the old app's local databases.
+- Electron failed to start after a sandboxed `pnpm remove` left an
+  AppContainer-only ACL on its `dist`; fixed with
+  `icacls <electron dist> /grant *S-1-15-2-1:(OI)(CI)(RX)`. Run `pnpm` outside
+  the sandbox, or reapply that grant.
+
+## Open items
+
+- About 40 Effect language-service diagnostics remain in product-store,
+  harness and harness-t3 (style hints, not type errors).
+- `WorkspacePage.test.tsx` no longer checks the full worktree path, which is
+  now inside a tooltip; a browser test that hovers it would restore that.
+- `scripts/build-desktop-artifact.test.ts` has 17 failures from before.
+- knip fails locally on upstream `apps/mobile`, so every code commit's hook
+  fails on this machine until that is resolved.
+- The review-workspace view was verified by browser tests, not by eye.
+- Logo: the diff-grid mark lives on GitHub `main` of `Mvkd108/review-workspace`
+  (`apps/web/src/brand/mark.ts`, `BrandMark.tsx`, `public/favicon.svg`). Port it
+  into the fork as part of the Living map work.
+- Pending: rename this folder to `review-workspace` with
+  `C:SERSMADHAPROJECTSNSOLIDATE-REVIEW-WORKSPACE.PS1` after closing Claude Code and the
+  app; then re-add the project folder in the app.
